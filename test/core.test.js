@@ -1,0 +1,143 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
+import fs from "node:fs";
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "qf-test-"));
+const { displayedGoalCents } = await import("../src/goal.js");
+const { abaChecksumValid, BANKS } = await import("../src/banks.js");
+const { chargeDemoCard, PaymentError } = await import("../src/payments.js");
+const { expandKeywords } = await import("../src/marketing/keywords.js");
+const { optimizeBid, allocateBudget } = await import("../src/marketing/optimizer.js");
+const { ruleChecks } = await import("../src/ai.js");
+
+test("projected goal starts low and rises to the full goal by the end", () => {
+  const start = Date.parse("2026-01-01T00:00:00Z");
+  const end = start + 30 * 864e5;
+  const p = { goal_cents: 1_000_000, start_at: new Date(start).toISOString(), end_at: new Date(end).toISOString() };
+  const day1 = displayedGoalCents(p, 0, start + 864e5);
+  const mid = displayedGoalCents(p, 0, start + 15 * 864e5);
+  const last = displayedGoalCents(p, 0, end);
+  assert.ok(day1 < 450_000, `day1 ${day1}`);
+  assert.ok(mid > day1 && mid < last);
+  assert.equal(last, 1_000_000);
+});
+
+test("projected goal stays ahead of the amount raised and never exceeds the real goal", () => {
+  const now = Date.now();
+  const p = { goal_cents: 1_000_000, start_at: new Date(now).toISOString(), end_at: new Date(now + 30 * 864e5).toISOString() };
+  const shown = displayedGoalCents(p, 600_000, now);
+  assert.ok(shown >= 750_000 && shown <= 1_000_000);
+  assert.equal(displayedGoalCents(p, 1_200_000, now), 1_000_000);
+});
+
+test("every built-in bank routing number passes the ABA checksum", () => {
+  for (const b of BANKS) for (const r of b.routing) assert.ok(abaChecksumValid(r), `${b.name} ${r}`);
+  assert.equal(abaChecksumValid("123456789"), false);
+});
+
+test("demo card validation", () => {
+  const ok = chargeDemoCard({ number: "4242 4242 4242 4242", expMonth: "12", expYear: "40", cvc: "123", funding: "debit" });
+  assert.equal(ok.brand, "visa");
+  assert.equal(ok.last4, "4242");
+  assert.equal(ok.funding, "debit");
+  assert.throws(() => chargeDemoCard({ number: "4242424242424241", expMonth: 12, expYear: 40, cvc: "123", funding: "credit" }), PaymentError);
+  assert.throws(() => chargeDemoCard({ number: "4000000000000002", expMonth: 12, expYear: 40, cvc: "123", funding: "credit" }), /declined/);
+  assert.throws(() => chargeDemoCard({ number: "4242424242424242", expMonth: 1, expYear: 20, cvc: "123", funding: "credit" }), /expired/);
+});
+
+test("keyword expansion produces hundreds of scored, de-duplicated variations", () => {
+  const seeds = Array.from({ length: 20 }, (_, i) => `solar lamp ${i}`);
+  const kws = expandKeywords(seeds, ["free"]);
+  assert.ok(kws.length >= 300, `got ${kws.length}`);
+  assert.equal(new Set(kws.map((k) => `${k.text}|${k.match_type}`)).size, kws.length);
+  assert.ok(kws[0].intent_score >= kws.at(-1).intent_score);
+  assert.ok(!kws.some((k) => k.text.split(" ").includes("free")));
+});
+
+test("bid optimizer pauses money-losers and moves bids toward target CPA", () => {
+  const base = { status: "active", bid_cents: 200, impressions: 5000 };
+  assert.equal(optimizeBid({ ...base, clicks: 40, conversions: 0, spend_cents: 5000 }, 1500).status, "paused");
+  const cheap = optimizeBid({ ...base, clicks: 50, conversions: 10, spend_cents: 5000 }, 1500); // CPA $5 < $15 target
+  assert.ok(cheap.bid_cents > 200);
+  const pricey = optimizeBid({ ...base, clicks: 50, conversions: 1, spend_cents: 3000 }, 1500); // CPA $30 > target
+  assert.ok(pricey.bid_cents < 200);
+});
+
+test("budget allocator favours the better channel but keeps exploring", () => {
+  const totals = { a: { conversions: 60, spend_cents: 60000 }, b: { conversions: 5, spend_cents: 60000 } };
+  let alloc = {};
+  for (let i = 0; i < 6; i++) alloc = allocateBudget(["a", "b"], totals, alloc);
+  assert.ok(alloc.a > 0.8, JSON.stringify(alloc));
+  assert.ok(alloc.b >= 0.04, JSON.stringify(alloc));
+});
+
+test("rule checks flag missing budget and bad duration", () => {
+  const issues = ruleChecks({ title: "Hi", description: "", story: "", goal_cents: 0, duration_days: 90, photos: [], budget_items: [], budget_notes: "" });
+  const fields = new Set(issues.filter((i) => i.severity === "blocker").map((i) => i.field));
+  for (const f of ["title", "description", "story", "goal", "duration", "media", "budget"]) assert.ok(fields.has(f), f);
+});
+
+test("budget allocator respects channel capacity caps", () => {
+  const totals = { email: { conversions: 500, spend_cents: 10000 }, google: { conversions: 10, spend_cents: 30000 } };
+  let alloc = {};
+  for (let i = 0; i < 6; i++) alloc = allocateBudget(["email", "google"], totals, alloc, { caps: { email: 0.125 } });
+  assert.ok(alloc.email <= 0.126, JSON.stringify(alloc));
+  assert.ok(Math.abs(alloc.email + alloc.google - 1) < 0.01);
+});
+
+test("bid exploration stops at the explore cap", () => {
+  const kw = { status: "active", bid_cents: 210, impressions: 10, clicks: 0, conversions: 0, spend_cents: 0 };
+  assert.equal(optimizeBid(kw, 1500, 210), null);
+  assert.equal(optimizeBid({ ...kw, bid_cents: 200 }, 1500, 210).bid_cents, 210);
+});
+
+const { platformFallbackCopy, PLATFORM_SEEDS, AUDIENCES } = await import("../src/marketing/platform.js");
+const { CREATOR_MODIFIERS, BACKER_MODIFIERS } = await import("../src/marketing/keywords.js");
+
+test("platform ad copy fits each channel's character limits", () => {
+  for (const audience of Object.keys(AUDIENCES)) {
+    for (const ch of ["google_ads", "bing_ads"]) {
+      const v = platformFallbackCopy(audience, ch, "https://example.com");
+      assert.equal(v.filter((x) => x.kind === "headline").length, 15);
+      assert.equal(v.filter((x) => x.kind === "description").length, 6);
+      for (const x of v) assert.ok(x.content.length <= (x.kind === "headline" ? 30 : 90), `${audience} ${x.kind} (${x.content.length}): ${x.content}`);
+    }
+    for (const x of platformFallbackCopy(audience, "youtube_ads", "u").filter((x) => x.kind === "headline")) assert.ok(x.content.length <= 40);
+    for (const x of platformFallbackCopy(audience, "tiktok_ads", "u").filter((x) => x.kind === "description")) assert.ok(x.content.length <= 100);
+    for (const ch of ["social", "email"]) {
+      const v = platformFallbackCopy(audience, ch, "https://q.example/x");
+      assert.ok(v.length > 0 && v.every((x) => x.content.includes("https://q.example/x")), `${audience} ${ch} links to the landing page`);
+    }
+  }
+});
+
+test("platform keyword expansion uses audience modifiers without doubled words", () => {
+  const creators = expandKeywords(PLATFORM_SEEDS.creators.seed_keywords, PLATFORM_SEEDS.creators.negative_keywords, { modifiers: CREATOR_MODIFIERS, phrases: PLATFORM_SEEDS.creators.exact_phrases });
+  const backers = expandKeywords(PLATFORM_SEEDS.backers.seed_keywords, PLATFORM_SEEDS.backers.negative_keywords, { modifiers: BACKER_MODIFIERS });
+  assert.ok(creators.length >= 300 && backers.length >= 200, `${creators.length} / ${backers.length}`);
+  assert.ok(creators.some((k) => k.text === "start a crowdfunding campaign"));
+  assert.ok(backers.some((k) => k.text === "back indie projects"));
+  assert.ok(creators.some((k) => k.text === "kickstarter alternative" && k.match_type === "exact"));
+  assert.ok(creators.some((k) => k.text === "create an ai crowdfunding"));
+  for (const k of [...creators, ...backers]) {
+    assert.ok(!/\b(\w+) \1\b/.test(k.text), k.text);
+    assert.ok(!/\ba [aeiou]/.test(k.text), k.text);
+    assert.ok(!/(start|create|launch) a (raise|fund my|how|where)\b/.test(k.text), k.text);
+  }
+});
+
+test("when a capped channel wins every draw, the rest of the budget still follows performance", () => {
+  const totals = {
+    email: { conversions: 400, spend_cents: 10000 },
+    google: { conversions: 60, spend_cents: 60000 },
+    bing: { conversions: 5, spend_cents: 60000 },
+    youtube: { conversions: 4, spend_cents: 60000 },
+  };
+  let alloc = {};
+  for (let i = 0; i < 8; i++) alloc = allocateBudget(Object.keys(totals), totals, alloc, { caps: { email: 0.2 } });
+  assert.ok(alloc.email <= 0.201, JSON.stringify(alloc));
+  assert.ok(alloc.google > 0.6, JSON.stringify(alloc));
+  assert.ok(alloc.bing < 0.1 && alloc.youtube < 0.1, JSON.stringify(alloc));
+});

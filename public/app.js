@@ -1,0 +1,782 @@
+// Quickfund AI single-page front end (no build step).
+const $ = (sel, root = document) => root.querySelector(sel);
+const app = $("#app");
+let config = null;
+let pollTimer = null;
+let currentProjectId = null; // for chatbot context
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const money = (cents, digits = 0) => `$${(Number(cents || 0) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
+// SQLite datetime('now') values are UTC without a zone marker.
+const toDate = (v) => new Date(/^\d{4}-\d{2}-\d{2} \d/.test(v) ? v.replace(" ", "T") + "Z" : v);
+const fmtDate = (iso) => (iso ? toDate(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—");
+const todayStr = () => new Date().toLocaleDateString("en-CA");
+
+async function api(path, opts = {}) {
+  const init = { method: opts.method || "GET", headers: {} };
+  if (opts.body instanceof FormData) init.body = opts.body;
+  else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers["Content-Type"] = "application/json"; }
+  const res = await fetch(path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function toast(msg, ms = 3500) {
+  const t = document.createElement("div");
+  t.className = "toast"; t.textContent = msg; t.role = "status";
+  document.body.append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+async function busy(btn, fn) {
+  const label = btn.innerHTML;
+  btn.disabled = true;
+  try { return await fn(); }
+  catch (e) { toast(e.message, 5000); }
+  finally { btn.disabled = false; btn.innerHTML = label; }
+}
+
+// ------------------------------------------------------------------ layout
+
+function renderNav() {
+  const u = config.user;
+  $("#nav").innerHTML = `
+    <a href="#/">Discover</a>
+    ${u ? `<a href="#/new">Start a project</a><a href="#/dashboard">Dashboard</a>${u.isAdmin ? `<a href="#/admin">Platform marketing</a>` : ""}<a href="#" id="logout">Sign out</a>`
+        : `<a href="#/login">Sign in</a><a class="btn primary small" href="#/signup">Start a project</a>`}`;
+  $("#logout")?.addEventListener("click", async (e) => {
+    e.preventDefault();
+    await api("/api/auth/logout", { method: "POST" });
+    await loadConfig(); location.hash = "#/";
+  });
+  const notes = [];
+  if (config.paymentProvider === "demo") notes.push("Demo payments: no real money moves (test card 4242 4242 4242 4242)");
+  if (!config.ai.enabled) notes.push("AI offline: using rule-based review and FAQ answers");
+  notes.push("Marketing channels run in simulation mode");
+  $("#demo-banner").hidden = false;
+  $("#demo-banner").textContent = notes.join(" · ");
+}
+
+async function loadConfig() {
+  config = await api("/api/config");
+  renderNav();
+}
+
+function progressBlock(p) {
+  const goal = p.displayedGoalCents;
+  return `
+    <div class="progress" aria-label="Funding progress"><div style="width:${pct(p.raisedCents, goal)}%"></div></div>
+    <div class="row small"><strong>${money(p.raisedCents)}</strong><span class="muted">raised of ${money(goal)} goal</span>
+      <span class="spacer"></span><span class="muted">${p.status === "ended" ? "Ended" : `${p.daysLeft} days left`}</span></div>`;
+}
+
+// ------------------------------------------------------------------ pages
+
+async function pageHome() {
+  const projects = await api("/api/projects");
+  app.innerHTML = `
+    <section class="hero">
+      <h1>Fund ideas, fast. Get there with AI.</h1>
+      <p>Launch a crowdfunding project in minutes. Our AI reviews your page before it goes live, answers your questions, and runs your marketing across search, video, social and email.</p>
+      <div class="row"><a class="btn primary" href="#/new">Start a project</a><a class="btn" href="#projects">Browse projects</a></div>
+    </section>
+    <h2 id="projects">Live projects</h2>
+    ${projects.length ? `<div class="grid">${projects.map((p) => `
+      <a class="card project-card" href="#/project/${p.id}">
+        <div class="thumb" style="background-image:url('${esc(p.photos[0] || "")}')"></div>
+        <div class="body">
+          <span class="muted small">${esc(p.category)} · by ${esc(p.creatorName)}</span>
+          <h3>${esc(p.title)}</h3>
+          <p class="muted small" style="margin:0">${esc(p.description.slice(0, 120))}${p.description.length > 120 ? "…" : ""}</p>
+          <span class="spacer"></span>
+          ${progressBlock(p)}
+        </div>
+      </a>`).join("")}</div>` : `<div class="card"><p>No live projects yet. <a href="#/new">Be the first to launch one.</a></p></div>`}`;
+}
+
+async function pageProject(id) {
+  const p = await api(`/api/projects/${id}`);
+  currentProjectId = p.id;
+  const media = [...(p.video ? [{ type: "video", src: p.video }] : []), ...p.photos.map((src) => ({ type: "img", src }))];
+  const budgetTotal = p.budgetItems.reduce((s, b) => s + Number(b.amount), 0);
+  app.innerHTML = `
+    ${p.isOwner && p.status !== "live" ? `<div class="notice warn" style="margin-bottom:1rem">Preview: this project is <strong>${esc(p.status.replace("_", " "))}</strong> and not public yet. <a href="#/edit/${p.id}">Edit project</a></div>` : ""}
+    <p class="muted small">${esc(p.category)} · by ${esc(p.creatorName)}</p>
+    <h1>${esc(p.title)}</h1>
+    <p class="muted" style="font-size:1.1rem">${esc(p.description)}</p>
+    <div class="two-col">
+      <div class="stack">
+        <div>
+          <div class="gallery-main" id="gallery-main"></div>
+          <div class="thumbs" id="thumbs">${media.length > 1 ? media.map((m, i) => `<button data-i="${i}" aria-label="Show media ${i + 1}" style="${m.type === "img" ? `background-image:url('${esc(m.src)}')` : ""}">${m.type === "video" ? "▶ Video" : ""}</button>`).join("") : ""}</div>
+        </div>
+        <section class="card"><h2>Story</h2><div style="white-space:pre-wrap">${esc(p.story)}</div></section>
+        <section class="card">
+          <h2>Budget: how the money will be spent</h2>
+          <p style="white-space:pre-wrap">${esc(p.budgetNotes)}</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Item</th><th class="num">Amount</th><th class="num">Share</th></tr></thead>
+            <tbody>${p.budgetItems.map((b) => `<tr><td>${esc(b.item)}</td><td class="num">${money(b.amount * 100)}</td><td class="num">${pct(b.amount, budgetTotal)}%</td></tr>`).join("")}</tbody>
+          </table></div>
+        </section>
+      </div>
+      <aside class="stack" style="position:sticky;top:5rem">
+        <div class="card stack">
+          <div><div class="stat-big">${money(p.raisedCents)}</div><div class="muted">raised of ${money(p.displayedGoalCents)} goal</div></div>
+          <div class="progress"><div style="width:${pct(p.raisedCents, p.displayedGoalCents)}%"></div></div>
+          <div class="row"><div><strong>${p.backers}</strong> <span class="muted">backers</span></div><div><strong>${p.status === "ended" ? 0 : p.daysLeft}</strong> <span class="muted">days left</span></div></div>
+          ${p.creatorContributionCents ? `<p class="small muted" style="margin:0">Includes ${money(p.creatorContributionCents)} contributed by the creator.</p>` : ""}
+          ${p.status === "live" ? `<button class="btn primary" id="back-btn">${p.isOwner ? "Contribute to your project" : "Back this project"}</button>` : `<p class="muted" style="margin:0">${p.status === "ended" ? "This campaign has ended." : "Not accepting pledges yet."}</p>`}
+          ${p.isOwner ? `<a class="btn" href="#/manage/${p.id}">Manage project</a>` : ""}
+        </div>
+        ${p.recentBackers.length ? `<div class="card"><h3>Recent supporters</h3>${p.recentBackers.map((b) => `
+          <div class="issue"><div><strong>${esc(b.name)}</strong> ${b.isCreator ? '<span class="pill">creator</span>' : ""}<div class="small muted">${money(b.amountCents)} · ${fmtDate(b.createdAt)}</div>${b.message ? `<div class="small">“${esc(b.message)}”</div>` : ""}</div></div>`).join("")}</div>` : ""}
+      </aside>
+    </div>`;
+
+  const showMedia = (i) => {
+    const m = media[i];
+    $("#gallery-main").innerHTML = !m ? `<p class="muted">No media</p>`
+      : m.type === "video" ? `<video src="${esc(m.src)}" controls playsinline preload="metadata"></video>` : `<img src="${esc(m.src)}" alt="${esc(p.title)} photo">`;
+    document.querySelectorAll("#thumbs button").forEach((b) => b.classList.toggle("active", Number(b.dataset.i) === i));
+  };
+  showMedia(0);
+  $("#thumbs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showMedia(Number(b.dataset.i)); });
+  $("#back-btn")?.addEventListener("click", () => openPledgeDialog(p));
+}
+
+// ------------------------------------------------------------------ pledge
+
+let stripeLib = null;
+async function loadStripe() {
+  if (stripeLib) return stripeLib;
+  await new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://js.stripe.com/v3/"; s.onload = resolve; s.onerror = () => reject(new Error("Could not load Stripe"));
+    document.head.append(s);
+  });
+  stripeLib = window.Stripe(config.stripePublishableKey);
+  return stripeLib;
+}
+
+async function openPledgeDialog(p) {
+  const u = config.user;
+  const isStripe = config.paymentProvider === "stripe";
+  const dlg = document.createElement("dialog");
+  dlg.innerHTML = `
+    <form method="dialog" id="pledge-form">
+      <h2>${p.isOwner ? "Contribute to your project" : `Back “${esc(p.title)}”`}</h2>
+      ${p.isOwner ? `<p class="notice small">Your contribution will be shown publicly as a creator contribution.</p>` : ""}
+      <div class="field"><label for="amt">Amount (USD)</label>
+        <div class="row" style="gap:.4rem;margin-bottom:.4rem">${[10, 25, 50, 100, 250].map((a) => `<button type="button" class="btn small" data-amt="${a}">$${a}</button>`).join("")}</div>
+        <input id="amt" type="number" min="1" step="1" required value="25"></div>
+      <div class="field"><label for="pname">Name</label><input id="pname" required value="${esc(u?.name || "")}"></div>
+      <div class="field"><label for="pemail">Email for receipt</label><input id="pemail" type="email" required value="${esc(u?.email || "")}"></div>
+      <div class="field"><label for="pmsg">Message <span class="hint">(optional, shown publicly)</span></label><input id="pmsg" maxlength="280"></div>
+      <div class="field"><label class="inline-options"><label><input type="checkbox" id="anon"> Hide my name publicly</label></label></div>
+      <fieldset class="field" style="border:1px solid var(--line);border-radius:10px;padding:.8rem">
+        <legend class="small" style="font-weight:700">Credit or debit card</legend>
+        ${isStripe ? `<div id="card-element" style="padding:.6rem;border:1px solid #cfd6cf;border-radius:9px"></div>` : `
+          <div class="inline-options" style="margin-bottom:.6rem"><label><input type="radio" name="funding" value="credit" checked> Credit</label><label><input type="radio" name="funding" value="debit"> Debit</label></div>
+          <input id="cnum" inputmode="numeric" autocomplete="cc-number" placeholder="Card number" required style="margin-bottom:.5rem">
+          <div class="row" style="gap:.5rem;flex-wrap:nowrap"><input id="cexp" placeholder="MM/YY" autocomplete="cc-exp" required><input id="ccvc" inputmode="numeric" placeholder="CVC" autocomplete="cc-csc" required></div>
+          <p class="small muted" style="margin:.5rem 0 0">Demo mode: no charge is made. Try 4242 4242 4242 4242; 4000 0000 0000 0002 is declined.</p>`}
+      </fieldset>
+      <div id="pledge-error"></div>
+      <div class="row"><button class="btn" value="cancel" formnovalidate>Cancel</button><span class="spacer"></span><button class="btn primary" id="pay-btn" value="default">Pledge</button></div>
+    </form>`;
+  document.body.append(dlg);
+  dlg.showModal();
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.querySelectorAll("[data-amt]").forEach((b) => b.addEventListener("click", () => { $("#amt", dlg).value = b.dataset.amt; }));
+
+  let cardEl = null;
+  if (isStripe) {
+    try {
+      const stripe = await loadStripe();
+      cardEl = stripe.elements().create("card");
+      cardEl.mount($("#card-element", dlg));
+    } catch (e) { $("#pledge-error", dlg).innerHTML = `<p class="notice error">${esc(e.message)}</p>`; }
+  }
+
+  $("#pledge-form", dlg).addEventListener("submit", async (e) => {
+    if (e.submitter?.value === "cancel") return;
+    e.preventDefault();
+    const body = {
+      amount: Number($("#amt", dlg).value),
+      name: $("#pname", dlg).value, email: $("#pemail", dlg).value,
+      message: $("#pmsg", dlg).value, anonymous: $("#anon", dlg).checked,
+    };
+    await busy($("#pay-btn", dlg), async () => {
+      $("#pledge-error", dlg).innerHTML = "";
+      try {
+        if (isStripe) {
+          const { clientSecret, intentId } = await api(`/api/projects/${p.id}/pledges/intent`, { method: "POST", body });
+          const result = await stripeLib.confirmCardPayment(clientSecret, { payment_method: { card: cardEl, billing_details: { name: body.name, email: body.email } } });
+          if (result.error) throw new Error(result.error.message);
+          body.intentId = intentId;
+        } else {
+          const [mm, yy] = $("#cexp", dlg).value.split("/").map((s) => s.trim());
+          body.card = { number: $("#cnum", dlg).value, expMonth: mm, expYear: yy, cvc: $("#ccvc", dlg).value, funding: dlg.querySelector("[name=funding]:checked").value };
+        }
+        const r = await api(`/api/projects/${p.id}/pledges`, { method: "POST", body });
+        dlg.close();
+        toast(`Thank you! ${money(body.amount * 100)} pledged with ${r.card}.`);
+        route();
+      } catch (err) {
+        $("#pledge-error", dlg).innerHTML = `<p class="notice error">${esc(err.message)}</p>`;
+      }
+    });
+  });
+}
+
+// ------------------------------------------------------------------ auth
+
+function pageAuth(mode) {
+  const signup = mode === "signup";
+  app.innerHTML = `
+    <div class="card" style="max-width:420px;margin:2rem auto">
+      <h1>${signup ? "Create your account" : "Sign in"}</h1>
+      <form id="auth-form">
+        ${signup ? `<div class="field"><label for="name">Name</label><input id="name" required autocomplete="name"></div>` : ""}
+        <div class="field"><label for="email">Email</label><input id="email" type="email" required autocomplete="email"></div>
+        <div class="field"><label for="password">Password</label><input id="password" type="password" minlength="8" required autocomplete="${signup ? "new-password" : "current-password"}"></div>
+        <button class="btn primary" style="width:100%">${signup ? "Create account" : "Sign in"}</button>
+      </form>
+      <p class="small muted" style="margin-top:1rem">${signup ? `Already have an account? <a href="#/login">Sign in</a>` : `New here? <a href="#/signup">Create an account</a>`}</p>
+    </div>`;
+  $("#auth-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy(e.submitter, async () => {
+      await api(`/api/auth/${signup ? "signup" : "login"}`, { method: "POST", body: { name: $("#name")?.value, email: $("#email").value, password: $("#password").value } });
+      await loadConfig();
+      location.hash = sessionStorage.getItem("afterLogin") || "#/dashboard";
+      sessionStorage.removeItem("afterLogin");
+    });
+  });
+}
+
+function requireLogin() {
+  if (config.user) return true;
+  sessionStorage.setItem("afterLogin", location.hash);
+  location.hash = "#/login";
+  return false;
+}
+
+// ------------------------------------------------------------------ dashboard
+
+async function pageDashboard() {
+  if (!requireLogin()) return;
+  const [projects, banks] = await Promise.all([api("/api/my/projects"), api("/api/bank-accounts")]);
+  app.innerHTML = `
+    <div class="row"><h1 style="margin:0">Your dashboard</h1><span class="spacer"></span><a class="btn primary" href="#/new">Start a project</a></div>
+    <h2 style="margin-top:1.5rem">Projects</h2>
+    ${projects.length ? `<div class="card table-wrap"><table>
+      <thead><tr><th>Project</th><th>Status</th><th class="num">Raised</th><th class="num">Full goal</th><th class="num">Shown goal</th><th class="num">Days left</th><th></th></tr></thead>
+      <tbody>${projects.map((p) => `<tr>
+        <td><strong>${esc(p.title || "Untitled project")}</strong></td>
+        <td><span class="pill ${p.status}">${esc(p.status.replace("_", " "))}</span></td>
+        <td class="num">${money(p.raisedCents)}</td><td class="num">${money(p.goalCents)}</td><td class="num">${money(p.displayedGoalCents)}</td>
+        <td class="num">${["live"].includes(p.status) ? p.daysLeft : "—"}</td>
+        <td class="row" style="gap:.3rem;justify-content:flex-end">
+          ${["draft", "needs_changes", "scheduled"].includes(p.status) ? `<a class="btn small" href="#/edit/${p.id}">Edit</a>` : ""}
+          <a class="btn small" href="#/manage/${p.id}">Manage</a></td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="card"><p style="margin:0">You haven't created a project yet. <a href="#/new">Start one now.</a></p></div>`}
+    <h2 style="margin-top:2rem">Payout bank accounts</h2>
+    <div id="banks"></div>`;
+  renderBanks($("#banks"), banks, () => pageDashboard());
+}
+
+function renderBanks(el, banks, onChange) {
+  el.innerHTML = `
+    <div class="stack">
+      ${banks.map((b) => `
+        <div class="card">
+          <div class="row"><strong>${esc(b.bankName)}</strong><span class="muted">${esc(b.accountType)} •••• ${esc(b.last4)} · routing ${esc(b.routingNumber)}</span><span class="spacer"></span><span class="pill ${b.status}">${b.status}</span></div>
+          ${b.status === "pending" ? `
+            <p class="small muted" style="margin:.6rem 0">We sent two small deposits (under $1 each) to this account. Enter both amounts to confirm you own it. ${b.attemptsLeft} attempt(s) left.</p>
+            ${b.demoStatement ? `<div class="notice warn small" style="margin-bottom:.6rem"><strong>Demo bank statement:</strong><br>${b.demoStatement.map(esc).join("<br>")}</div>` : ""}
+            <form class="row verify-form" data-id="${b.id}" style="gap:.5rem">
+              <input name="a1" type="number" step="0.01" min="0.01" max="0.99" placeholder="0.00" required style="max-width:110px" aria-label="First deposit amount">
+              <input name="a2" type="number" step="0.01" min="0.01" max="0.99" placeholder="0.00" required style="max-width:110px" aria-label="Second deposit amount">
+              <button class="btn primary small">Verify</button>
+            </form>` : ""}
+        </div>`).join("")}
+      <details class="card" ${banks.length ? "" : "open"}>
+        <summary style="cursor:pointer;font-weight:700">Add a bank account</summary>
+        <form id="bank-form" style="margin-top:1rem">
+          <div class="field"><label for="bank">Bank</label><select id="bank" required><option value="">Select your bank…</option>${config.banks.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select></div>
+          <div class="field"><label for="holder">Account holder name</label><input id="holder" required autocomplete="name"></div>
+          <div class="row" style="align-items:flex-start">
+            <div class="field" style="flex:1;min-width:180px"><label for="routing">Routing number</label><input id="routing" inputmode="numeric" maxlength="9" required></div>
+            <div class="field" style="flex:1;min-width:180px"><label for="acct">Account number</label><input id="acct" inputmode="numeric" maxlength="17" required autocomplete="off"></div>
+          </div>
+          <div class="field inline-options"><label><input type="radio" name="atype" value="checking" checked> Checking</label><label><input type="radio" name="atype" value="savings"> Savings</label></div>
+          <p class="small muted">We check the routing number is valid and belongs to the bank you chose, then send two micro-deposits to confirm ownership.${config.paymentProvider === "demo" ? " Demo tip: Chase routing 021000021 works." : ""}</p>
+          <button class="btn primary">Add and send test deposits</button>
+        </form>
+      </details>
+    </div>`;
+  $("#bank-form", el).addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy(e.submitter, async () => {
+      await api("/api/bank-accounts", { method: "POST", body: { bankId: $("#bank", el).value, holderName: $("#holder", el).value, routingNumber: $("#routing", el).value, accountNumber: $("#acct", el).value, accountType: el.querySelector("[name=atype]:checked").value } });
+      toast("Bank added. Check for two small deposits.");
+      onChange();
+    });
+  });
+  el.querySelectorAll(".verify-form").forEach((f) => f.addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy(e.submitter, async () => {
+      try {
+        await api(`/api/bank-accounts/${f.dataset.id}/verify`, { method: "POST", body: { amount1: f.a1.value, amount2: f.a2.value } });
+        toast("Bank account verified.");
+      } finally { onChange(); }
+    });
+  }));
+}
+
+// ------------------------------------------------------------------ editor
+
+async function pageNew() {
+  if (!requireLogin()) return;
+  const { id } = await api("/api/projects", { method: "POST", body: {} });
+  location.replace(`#/edit/${id}`);
+}
+
+async function pageEdit(id) {
+  if (!requireLogin()) return;
+  const [p, banks] = await Promise.all([api(`/api/projects/${id}`), api("/api/bank-accounts")]);
+  currentProjectId = p.id;
+  if (!["draft", "needs_changes", "scheduled", "in_review"].includes(p.status)) { location.replace(`#/manage/${id}`); return; }
+  const verified = banks.filter((b) => b.status === "verified");
+  const items = p.budgetItems.length ? p.budgetItems : [{ item: "", amount: "" }];
+  const categories = ["Technology", "Design", "Film & Video", "Music", "Games", "Food", "Art", "Publishing", "Community", "Education", "Health", "Environment", "Other"];
+
+  app.innerHTML = `
+    <div class="row"><h1 style="margin:0">${p.title ? esc(p.title) : "New project"}</h1><span class="pill ${p.status}">${esc(p.status.replace("_", " "))}</span>
+      <span class="spacer"></span><a class="btn small" href="#/project/${p.id}">Preview</a></div>
+    ${reviewBlock(p)}
+    <form id="edit-form" class="stack" style="margin-top:1rem">
+      <section class="card">
+        <h2>Basics</h2>
+        <div class="field"><label for="title">Project title</label><input id="title" maxlength="120" value="${esc(p.title)}" required></div>
+        <div class="field"><label for="category">Category</label><select id="category">${categories.map((c) => `<option ${c === p.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+        <div class="field"><label for="description">Project description <span class="hint">A short summary shown on cards and at the top of your page (20+ words).</span></label><textarea id="description" maxlength="2000" rows="3">${esc(p.description)}</textarea></div>
+        <div class="field"><label for="story">Your story <span class="hint">Who you are, what you're making, why it matters, and what happens next (80+ words).</span></label><textarea id="story" rows="10">${esc(p.story)}</textarea></div>
+      </section>
+
+      <section class="card">
+        <h2>Photos & video</h2>
+        <p class="muted small">Up to 5 photos (JPG, PNG, WEBP, max 10 MB each) and 1 video (MP4, WEBM or MOV, max 200 MB).</p>
+        <div class="media-grid" id="media-grid">
+          ${p.video ? `<div class="tile"><video src="${esc(p.video)}" muted style="width:100%;height:100%;object-fit:cover"></video><button type="button" class="btn small danger" data-del-video>✕</button></div>` : ""}
+          ${p.photos.map((src, i) => `<div class="tile" style="background-image:url('${esc(src)}')"><button type="button" class="btn small danger" data-del-photo="${i}" aria-label="Remove photo ${i + 1}">✕</button></div>`).join("")}
+        </div>
+        <div class="row" style="margin-top:.8rem">
+          <label class="btn small" ${p.photos.length >= 5 ? 'aria-disabled="true" style="opacity:.5;pointer-events:none"' : ""}>Add photos (${p.photos.length}/5)<input type="file" id="photo-input" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden></label>
+          <label class="btn small">${p.video ? "Replace video" : "Add video"}<input type="file" id="video-input" accept="video/mp4,video/webm,video/quicktime" hidden></label>
+          <span id="upload-status" class="small muted"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Funding & budget</h2>
+        <div class="field"><label for="goal">Amount you need to raise (USD)</label><input id="goal" type="number" min="100" step="1" value="${p.goalCents ? p.goalCents / 100 : ""}">
+          <p class="hint" id="goal-hint"></p></div>
+        <div class="field"><label>Budget line items <span class="hint">Should add up to within 15% of your goal.</span></label>
+          <div id="budget-rows">${items.map(budgetRow).join("")}</div>
+          <div class="row"><button type="button" class="btn small" id="add-item">+ Add item</button><span class="spacer"></span><span class="small" id="budget-total"></span></div></div>
+        <div class="field"><label for="budget_notes">How the money will be spent</label><textarea id="budget_notes" rows="4">${esc(p.budgetNotes)}</textarea></div>
+      </section>
+
+      <section class="card">
+        <h2>Timing</h2>
+        <div class="field"><label for="duration">Campaign length: <span id="duration-out">${p.durationDays}</span> days</label><input id="duration" type="range" min="30" max="60" value="${p.durationDays}"></div>
+        <div class="field"><label for="launch">Launch date</label><input id="launch" type="date" min="${todayStr()}" value="${esc(p.launchDate || "")}" style="max-width:220px">
+          <p class="hint">Once approved, your project goes live automatically on this date.</p></div>
+      </section>
+
+      <section class="card">
+        <h2>Payout bank account</h2>
+        ${verified.length ? `<div class="field"><label for="bank-select">Funds will be paid to</label><select id="bank-select"><option value="">Select a verified account…</option>${verified.map((b) => `<option value="${b.id}" ${b.id === p.bankAccountId ? "selected" : ""}>${esc(b.bankName)} •••• ${esc(b.last4)}</option>`).join("")}</select></div>`
+          : `<p class="notice warn">You need a verified bank account before you can submit. <a href="#/dashboard">Add one on your dashboard.</a></p>`}
+      </section>
+
+      <div class="row"><button class="btn" id="save-btn">Save draft</button><span class="spacer"></span>
+        <button type="button" class="btn primary" id="submit-btn" ${p.status === "scheduled" ? "disabled" : ""}>Submit for AI review</button></div>
+      ${p.status === "scheduled" ? `<p class="small muted" style="text-align:right">Approved. Saving any change sends the project back for review.</p>` : ""}
+    </form>`;
+
+  const form = $("#edit-form");
+  const collect = () => ({
+    title: $("#title").value, category: $("#category").value, description: $("#description").value, story: $("#story").value,
+    goal: $("#goal").value || 0, budget_notes: $("#budget_notes").value,
+    budget_items: [...document.querySelectorAll(".budget-row")].map((r) => ({ item: r.querySelector(".bi").value, amount: r.querySelector(".ba").value })),
+    duration_days: Number($("#duration").value), launch_date: $("#launch").value || null,
+    bank_account_id: $("#bank-select")?.value || null,
+  });
+  const updateTotals = () => {
+    const total = [...document.querySelectorAll(".ba")].reduce((s, i) => s + Number(i.value || 0), 0);
+    const goal = Number($("#goal").value || 0);
+    $("#budget-total").innerHTML = `Total: <strong>${money(total * 100)}</strong>${goal ? ` (${pct(total, goal)}% of goal)` : ""}`;
+    $("#goal-hint").textContent = goal ? `Supporters will see a projected goal starting around ${money(goal * 35)} that rises toward ${money(goal * 100)} as your end date approaches or as pledges come in.` : "";
+  };
+  updateTotals();
+  form.addEventListener("input", updateTotals);
+  $("#duration").addEventListener("input", (e) => { $("#duration-out").textContent = e.target.value; });
+  $("#add-item").addEventListener("click", () => { $("#budget-rows").insertAdjacentHTML("beforeend", budgetRow({ item: "", amount: "" })); });
+  $("#budget-rows").addEventListener("click", (e) => { if (e.target.matches("[data-rm]")) { e.target.closest(".budget-row").remove(); updateTotals(); } });
+
+  const save = () => api(`/api/projects/${p.id}`, { method: "PUT", body: collect() });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy($("#save-btn"), async () => { await save(); toast("Saved."); pageEdit(id); });
+  });
+  $("#submit-btn").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    e.currentTarget.textContent = "AI is reviewing your project…";
+    await save();
+    const r = await api(`/api/projects/${p.id}/submit`, { method: "POST" });
+    toast(r.status === "scheduled" ? "Approved! Your project is scheduled to launch." : "Review complete: a few changes are needed.");
+    await pageEdit(id);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }));
+
+  const uploadFiles = async (field, files) => {
+    const fd = new FormData();
+    for (const f of files) fd.append(field, f);
+    $("#upload-status").textContent = "Uploading…";
+    try {
+      await save();
+      await api(`/api/projects/${p.id}/media`, { method: "POST", body: fd });
+      pageEdit(id);
+    } catch (err) { toast(err.message, 5000); $("#upload-status").textContent = ""; }
+  };
+  $("#photo-input").addEventListener("change", (e) => uploadFiles("photos", e.target.files));
+  $("#video-input").addEventListener("change", (e) => uploadFiles("video", e.target.files));
+  $("#media-grid").addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    try {
+      await save();
+      if (b.dataset.delVideo !== undefined) await api(`/api/projects/${p.id}/video`, { method: "DELETE" });
+      else await api(`/api/projects/${p.id}/photos/${b.dataset.delPhoto}`, { method: "DELETE" });
+      pageEdit(id);
+    } catch (err) { toast(err.message); }
+  });
+}
+
+function budgetRow(b) {
+  return `<div class="budget-row"><input class="bi" placeholder="e.g. Manufacturing" value="${esc(b.item)}" aria-label="Budget item"><input class="ba" type="number" min="0" step="0.01" placeholder="Amount" value="${esc(b.amount)}" aria-label="Amount"><button type="button" class="btn small" data-rm aria-label="Remove item">✕</button></div>`;
+}
+
+function reviewBlock(p) {
+  const r = p.review;
+  if (!r) return `<p class="notice" style="margin-top:1rem">When you're ready, submit for AI review. The AI checks your story, budget, goal and photos and either approves the project or tells you exactly what to change.</p>`;
+  const label = { approve: "Approved", needs_changes: "Changes needed", reject: "Not allowed on Quickfund AI" }[r.decision];
+  return `
+    <section class="card" style="margin-top:1rem">
+      <div class="row"><h2 style="margin:0">AI review</h2><span class="pill ${r.decision}">${label}</span><span class="muted small">Score ${Math.round(r.score)}/100 · ${fmtDate(p.reviewedAt)}</span></div>
+      <p style="margin-top:.6rem">${esc(r.summary)}</p>
+      ${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ""}
+      ${r.issues.length ? r.issues.map((i) => `<div class="issue"><span class="pill ${i.severity}">${i.severity}</span><div><strong>${esc(i.field)}</strong>: ${esc(i.message)}</div></div>`).join("") : ""}
+      ${r.strengths?.length ? `<p class="small" style="margin-top:.8rem"><strong>Strengths:</strong> ${r.strengths.map(esc).join(" · ")}</p>` : ""}
+      ${p.status === "scheduled" ? `<p class="notice" style="margin-top:.8rem">Scheduled to go live on <strong>${esc(p.launchDate)}</strong>. <a href="#/manage/${p.id}">Set up AI marketing</a> so it starts the moment you launch.</p>` : ""}
+    </section>`;
+}
+
+// ------------------------------------------------------------------ manage
+
+async function pageManage(id, tab = "overview") {
+  if (!requireLogin()) return;
+  const p = await api(`/api/projects/${id}`);
+  currentProjectId = p.id;
+  if (!p.isOwner) { location.replace(`#/project/${id}`); return; }
+  app.innerHTML = `
+    <div class="row"><div><p class="muted small" style="margin:0">Manage project</p><h1 style="margin:0">${esc(p.title || "Untitled project")}</h1></div>
+      <span class="pill ${p.status}">${esc(p.status.replace("_", " "))}</span><span class="spacer"></span>
+      <a class="btn small" href="#/project/${p.id}">View page</a>
+      ${["draft", "needs_changes", "scheduled"].includes(p.status) ? `<a class="btn small" href="#/edit/${p.id}">Edit</a>` : ""}</div>
+    <nav class="tabs" style="margin-top:1rem">${["overview", "backers", "marketing", "agents"].map((t) => `<button data-tab="${t}" class="${t === tab ? "active" : ""}">${t[0].toUpperCase() + t.slice(1)}${t === "marketing" ? " (AI)" : ""}</button>`).join("")}</nav>
+    <div id="tab"></div>`;
+  app.querySelector(".tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]"); if (!b) return;
+    history.replaceState(null, "", `#/manage/${id}/${b.dataset.tab}`);
+    pageManage(id, b.dataset.tab);
+  });
+  const el = $("#tab");
+  if (tab === "overview") return manageOverview(el, p);
+  if (tab === "backers") return manageBackers(el, p);
+  if (tab === "marketing") return manageMarketing(el, p);
+  if (tab === "agents") return manageAgents(el);
+}
+
+function manageOverview(el, p) {
+  el.innerHTML = `
+    <div class="grid">
+      <div class="card"><div class="muted small">Raised</div><div class="stat-big">${money(p.raisedCents)}</div><div class="small muted">${p.backers} pledges${p.creatorContributionCents ? ` · ${money(p.creatorContributionCents)} from you` : ""}</div></div>
+      <div class="card"><div class="muted small">Full goal (only you see this)</div><div class="stat-big">${money(p.goalCents)}</div><div class="progress"><div style="width:${pct(p.raisedCents, p.goalCents)}%"></div></div></div>
+      <div class="card"><div class="muted small">Goal supporters see today</div><div class="stat-big">${money(p.displayedGoalCents)}</div><div class="small muted">Rises toward your full goal as the end date nears.</div></div>
+      <div class="card"><div class="muted small">Timeline</div><div class="stat-big">${p.status === "live" ? `${p.daysLeft} days left` : esc(p.status.replace("_", " "))}</div><div class="small muted">${p.startAt ? `${fmtDate(p.startAt)} → ${fmtDate(p.endAt)}` : `Launch: ${esc(p.launchDate || "not set")} · ${p.durationDays} days`}</div></div>
+    </div>
+    <div class="grid" style="margin-top:1.25rem">
+      <section class="card stack">
+        <h2>Fund your own project</h2>
+        <p class="muted">You can contribute to your own campaign with a credit or debit card. It's shown publicly as a creator contribution.</p>
+        ${p.status === "live" ? `<button class="btn primary" id="self-fund">Contribute</button>` : `<p class="small muted">Available once the project is live.</p>`}
+      </section>
+      <section class="card stack">
+        <h2>Delete project</h2>
+        <p class="muted">Deleting removes the project and refunds every backer in full to their original card${p.raisedCents ? ` (${money(p.raisedCents)} across ${p.backers} pledges)` : ""}. This can't be undone.</p>
+        <button class="btn danger" id="delete-btn">Delete project and refund backers</button>
+      </section>
+    </div>`;
+  $("#self-fund")?.addEventListener("click", () => openPledgeDialog(p));
+  $("#delete-btn").addEventListener("click", (e) => {
+    const typed = prompt(`Type DELETE to remove "${p.title}" and refund ${p.backers} pledge(s).`);
+    if (typed !== "DELETE") return;
+    busy(e.currentTarget, async () => {
+      const r = await api(`/api/projects/${p.id}`, { method: "DELETE" });
+      toast(`Project deleted. ${r.refundCount} pledge(s) refunded (${money(r.refundedCents)}).`, 6000);
+      location.hash = "#/dashboard";
+    });
+  });
+}
+
+async function manageBackers(el, p) {
+  const rows = await api(`/api/projects/${p.id}/pledges`);
+  el.innerHTML = rows.length ? `<div class="card table-wrap"><table>
+    <thead><tr><th>Date</th><th>Backer</th><th class="num">Amount</th><th>Card</th><th>Status</th><th>Message</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td>${fmtDate(r.createdAt)}</td><td>${esc(r.name)}${r.isCreator ? ' <span class="pill">you</span>' : ""}${r.anonymous ? ' <span class="pill">anonymous</span>' : ""}<div class="small muted">${esc(r.email)}</div></td>
+      <td class="num">${money(r.amountCents, 2)}</td><td class="small">${esc(r.cardBrand)} ${esc(r.cardFunding)} •••• ${esc(r.cardLast4)}</td>
+      <td><span class="pill ${r.status}">${r.status}</span></td><td class="small">${esc(r.message || "")}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="card"><p style="margin:0">No pledges yet.</p></div>`;
+}
+
+async function manageMarketing(el, p) {
+  const c = await api(`/api/projects/${p.id}/campaign`);
+  const chNames = config.channels;
+  if (!c) {
+    if (!["live", "scheduled"].includes(p.status)) { el.innerHTML = `<div class="card"><p style="margin:0">AI marketing becomes available once your project passes review.</p></div>`; return; }
+    el.innerHTML = `
+      <form class="card stack" id="camp-form" style="max-width:640px">
+        <h2>Launch AI marketing agents</h2>
+        <p class="muted">Agents research high-intent keywords, write hundreds of ad and post variations, run them on every channel you choose, optimize bids automatically, and shift budget toward the channels that bring in the most backers.</p>
+        <p class="notice warn small">Ad channels run in <strong>simulation mode</strong> until ad accounts are connected: no ad money is spent and simulated results don't create pledges.</p>
+        <fieldset class="field" style="border:0;padding:0"><legend style="font-weight:600;margin-bottom:.4rem">Channels</legend>
+          <div class="inline-options">${Object.entries(chNames).map(([k, n]) => `<label><input type="checkbox" name="ch" value="${k}" checked> ${esc(n)}</label>`).join("")}</div></fieldset>
+        <div class="row" style="align-items:flex-start">
+          <div class="field" style="flex:1"><label for="daily">Daily ad budget (USD)</label><input id="daily" type="number" min="5" value="100"></div>
+          <div class="field" style="flex:1"><label for="cpa">Target cost per backer (USD)</label><input id="cpa" type="number" min="1" value="15"></div>
+        </div>
+        <button class="btn primary">Start marketing agents</button>
+      </form>`;
+    $("#camp-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      busy(e.submitter, async () => {
+        await api(`/api/projects/${p.id}/campaign`, { method: "POST", body: { dailyBudget: $("#daily").value, targetCpa: $("#cpa").value, channels: [...el.querySelectorAll("[name=ch]:checked")].map((i) => i.value) } });
+        toast("Marketing agents started.");
+        manageMarketing(el, p);
+      });
+    });
+    return;
+  }
+
+  renderCampaign(el, c, { base: `/api/projects/${p.id}/campaign`, unit: "backer", units: "Backers", valueLabel: "pledged", reload: () => manageMarketing(el, p) });
+}
+
+// Campaign dashboard shared by project campaigns and platform campaigns.
+// opts: { base, unit, units, valueLabel, reload, title? }
+function renderCampaign(el, c, { base, unit, units, valueLabel, reload, title = "" }) {
+  const chNames = config.channels;
+  const totalsBy = Object.fromEntries(c.totals.map((t) => [t.channel, t]));
+  const sum = (k) => c.totals.reduce((s, t) => s + (t[k] || 0), 0);
+  const spend = sum("spendCents"), revenue = sum("revenueCents"), conv = sum("conversions"), clicks = sum("clicks");
+  const kwTotal = Object.values(c.keywordCounts).reduce((a, b) => a + b, 0);
+  el.innerHTML = `
+    <div class="row">${title}<span class="pill ${c.status}">${c.status}</span><span class="muted small">Phase: ${esc(c.phase)} · ${money(c.dailyBudgetCents)}/day · target ${money(c.targetCpaCents)} per ${unit} · <strong>simulation mode</strong></span><span class="spacer"></span>
+      <a class="btn small" href="${base}/export/keywords" download>Export keywords (CSV)</a>
+      <a class="btn small" href="${base}/export/creatives" download>Export ad copy (CSV)</a>
+      <button class="btn small" id="toggle-camp">${c.status === "running" ? "Pause" : "Resume"}</button></div>
+    <div class="grid" style="margin-top:1rem">
+      <div class="card"><div class="muted small">Ad spend (simulated)</div><div class="stat-big">${money(spend)}</div></div>
+      <div class="card"><div class="muted small">${units} acquired (simulated)</div><div class="stat-big">${conv}</div><div class="small muted">${conv ? `${money(spend / conv, 2)} per ${unit}` : "—"} · ${clicks.toLocaleString()} clicks</div></div>
+      <div class="card"><div class="muted small">Return on ad spend</div><div class="stat-big">${spend ? (revenue / spend).toFixed(2) : "0.00"}x</div><div class="small muted">${money(revenue)} ${valueLabel} (simulated)</div></div>
+      <div class="card"><div class="muted small">Keywords managed</div><div class="stat-big">${kwTotal.toLocaleString()}</div><div class="small muted">${c.keywordCounts.active || 0} active · ${c.keywordCounts.paused || 0} paused · ${c.creatives.length} creatives</div></div>
+    </div>
+    <div class="two-col" style="margin-top:1.25rem">
+      <section class="card">
+        <h2>Channel performance & budget split</h2>
+        <div class="table-wrap"><table><thead><tr><th>Channel</th><th class="num">Budget share</th><th class="num">Spend</th><th class="num">Clicks</th><th class="num">${units}</th><th class="num">Cost/${unit}</th><th class="num">ROAS</th></tr></thead>
+          <tbody>${c.channels.map((ch) => { const t = totalsBy[ch] || {}; return `<tr><td>${esc(chNames[ch])}</td><td class="num"><strong>${Math.round((c.allocation[ch] || 0) * 100)}%</strong></td><td class="num">${money(t.spendCents)}</td><td class="num">${(t.clicks || 0).toLocaleString()}</td><td class="num">${t.conversions || 0}</td><td class="num">${t.conversions ? money(t.spendCents / t.conversions, 2) : "—"}</td><td class="num">${t.spendCents ? (t.revenueCents / t.spendCents).toFixed(2) + "x" : "—"}</td></tr>`; }).join("")}</tbody></table></div>
+        <h3 style="margin-top:1rem">Budget allocation</h3>
+        ${c.channels.map((ch) => `<div class="bar-row"><span>${esc(chNames[ch])}</span><div class="bar" style="width:${Math.max(1, (c.allocation[ch] || 0) * 100)}%"></div><span class="small">${Math.round((c.allocation[ch] || 0) * 100)}%</span></div>`).join("")}
+        <p class="small muted">Budget moves toward the channels bringing in ${units.toLowerCase()} most cheaply, while every channel keeps a small share so new opportunities are still tested.</p>
+      </section>
+      <section class="card"><h2>Agent activity</h2><div class="log">${c.logs.map((l) => `<div><strong>${esc(l.agent)}</strong> <span class="muted small">${toDate(l.at).toLocaleTimeString()}</span><br>${esc(l.message)}</div>`).join("") || '<p class="muted">Agents are starting…</p>'}</div></section>
+    </div>
+    <section class="card" style="margin-top:1.25rem">
+      <h2>Top keywords</h2>
+      <div class="table-wrap"><table><thead><tr><th>Keyword</th><th>Channel</th><th>Match</th><th class="num">Intent</th><th class="num">Bid</th><th class="num">Clicks</th><th class="num">${units}</th><th class="num">Spend</th><th>Status</th></tr></thead>
+      <tbody>${c.topKeywords.map((k) => `<tr><td>${esc(k.text)}</td><td class="small">${esc(chNames[k.channel])}</td><td class="small">${k.matchType}</td><td class="num">${Math.round(k.intent * 100)}</td><td class="num">${money(k.bidCents, 2)}</td><td class="num">${k.clicks}</td><td class="num">${k.conversions}</td><td class="num">${money(k.spendCents, 2)}</td><td><span class="pill ${k.status}">${k.status}</span></td></tr>`).join("")}</tbody></table></div>
+    </section>
+    <section class="card" style="margin-top:1.25rem">
+      <h2>Ad & post variations</h2>
+      <div class="table-wrap"><table><thead><tr><th>Channel</th><th>Type</th><th>Content</th><th class="num">CTR</th><th>Status</th></tr></thead>
+      <tbody>${c.creatives.slice(0, 80).map((cr) => `<tr><td class="small">${esc(chNames[cr.channel])}</td><td class="small">${cr.kind.replace("_", " ")}</td><td class="small" style="white-space:pre-wrap;max-width:520px">${esc(cr.content)}</td><td class="num">${cr.impressions ? ((cr.clicks / cr.impressions) * 100).toFixed(2) + "%" : "—"}</td><td><span class="pill ${cr.status}">${cr.status}</span></td></tr>`).join("")}</tbody></table></div>
+    </section>`;
+  $("#toggle-camp").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    await api(base, { method: "PATCH", body: { status: c.status === "running" ? "paused" : "running" } });
+    reload();
+  }));
+  schedulePoll(reload, 6000);
+}
+
+// ------------------------------------------------------------------ platform marketing (admins)
+
+const PLATFORM_AUDIENCES = {
+  creators: { label: "Creators", blurb: "Reach people who want to raise money for an idea, and bring them to sign up and start a project.", unit: "sign-up", units: "Sign-ups", daily: 150, cpa: 20, value: 50 },
+  backers: { label: "Backers", blurb: "Reach people who like discovering new ideas, and bring them to browse and back live projects.", unit: "backer", units: "Backers", daily: 100, cpa: 8, value: 20 },
+};
+
+async function pageAdmin(tab = "creators") {
+  if (!config.user) return requireLogin();
+  if (!config.user.isAdmin) { app.innerHTML = `<div class="card"><h1>Admins only</h1><p>Platform marketing is available to Quickfund AI admins.</p></div>`; return; }
+  if (!PLATFORM_AUDIENCES[tab] && tab !== "agents") tab = "creators";
+  app.innerHTML = `
+    <div class="row"><h1 style="margin:0">Market Quickfund AI</h1></div>
+    <p class="muted">These campaigns advertise the platform itself. They share the same AI agent pool as creators' project campaigns, so agents scale out across both.</p>
+    <nav class="tabs">${[...Object.entries(PLATFORM_AUDIENCES).map(([k, a]) => [k, `${a.label} campaign`]), ["agents", "Agents"]].map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "active" : ""}">${l}</button>`).join("")}</nav>
+    <div id="tab"></div>`;
+  app.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { location.hash = `#/admin/${b.dataset.tab}`; }));
+  const el = $("#tab");
+  if (tab === "agents") return manageAgents(el);
+  return platformCampaignTab(el, tab);
+}
+
+async function platformCampaignTab(el, audience) {
+  const a = PLATFORM_AUDIENCES[audience];
+  const all = await api("/api/platform/campaigns");
+  const c = all[audience];
+  const base = `/api/platform/campaigns/${audience}`;
+  if (c) return renderCampaign(el, c, { base, unit: a.unit, units: a.units, valueLabel: "estimated value", reload: () => platformCampaignTab(el, audience) });
+  el.innerHTML = `
+    <form class="card stack" id="camp-form" style="max-width:640px">
+      <h2>Market Quickfund AI to ${a.label.toLowerCase()}</h2>
+      <p class="muted">${a.blurb} Agents research keywords, write ad and post variations, optimize bids and move budget to the channels that work best.</p>
+      <p class="notice warn small">Ad channels run in <strong>simulation mode</strong> until ad accounts are connected: no ad money is spent. Use the CSV exports to load the keywords and copy into your real ad accounts.</p>
+      <fieldset class="field" style="border:0;padding:0"><legend style="font-weight:600;margin-bottom:.4rem">Channels</legend>
+        <div class="inline-options">${Object.entries(config.channels).map(([k, n]) => `<label><input type="checkbox" name="ch" value="${k}" checked> ${esc(n)}</label>`).join("")}</div></fieldset>
+      <div class="row" style="align-items:flex-start">
+        <div class="field" style="flex:1"><label for="daily">Daily ad budget (USD)</label><input id="daily" type="number" min="5" value="${a.daily}"></div>
+        <div class="field" style="flex:1"><label for="cpa">Target cost per ${a.unit} (USD)</label><input id="cpa" type="number" min="1" value="${a.cpa}"></div>
+        <div class="field" style="flex:1"><label for="value">Value of one ${a.unit} (USD)</label><input id="value" type="number" min="1" value="${a.value}"></div>
+      </div>
+      <button class="btn primary">Start marketing agents</button>
+    </form>`;
+  $("#camp-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy(e.submitter, async () => {
+      await api(base, { method: "POST", body: { dailyBudget: $("#daily").value, targetCpa: $("#cpa").value, conversionValue: $("#value").value, channels: [...el.querySelectorAll("[name=ch]:checked")].map((i) => i.value) } });
+      toast("Marketing agents started.");
+      platformCampaignTab(el, audience);
+    });
+  });
+}
+
+async function manageAgents(el) {
+  const s = await api("/api/marketing/pool");
+  el.innerHTML = `
+    <p class="muted">Each agent can handle ${s.capacityPerAgent} units of work at once. When an agent is overloaded, its excess work moves to an agent with room, and a new agent is spawned if none has room (up to ${s.maxAgents}). Idle agents are retired automatically. One marketing day runs every ${s.cycleSeconds} seconds in simulation.</p>
+    <div class="row" style="margin-bottom:1rem"><strong>${s.agents.length} active agent(s)</strong><span class="muted">${s.queued} task(s) waiting</span></div>
+    <div class="grid">${s.agents.map((a) => `
+      <div class="agent">
+        <div class="row"><strong>🤖 ${esc(a.name)}</strong><span class="spacer"></span><span class="small muted">${a.completed} tasks done</span></div>
+        <div class="meter ${a.load >= a.capacity ? "hot" : ""}"><div style="width:${pct(a.load, a.capacity)}%"></div></div>
+        <div class="small muted">Load ${a.load}/${a.capacity} · leads ${a.campaigns.length} campaign(s)</div>
+        <ul class="small" style="margin:.4rem 0 0;padding-left:1.1rem">${a.tasks.map((t) => `<li>${esc(t)}</li>`).join("") || '<li class="muted">Idle</li>'}</ul>
+      </div>`).join("")}</div>
+    <section class="card" style="margin-top:1.25rem"><h2>Scaling events</h2><div class="log">${s.events.map((e) => `<div><span class="muted small">${new Date(e.at).toLocaleTimeString()}</span> ${esc(e.message)}</div>`).join("") || '<p class="muted">No events yet.</p>'}</div></section>`;
+  schedulePoll(() => manageAgents(el), 2000);
+}
+
+function schedulePoll(fn, ms) {
+  clearTimeout(pollTimer);
+  const hash = location.hash;
+  pollTimer = setTimeout(() => { if (location.hash === hash && !document.querySelector("dialog[open]")) fn(); else if (location.hash === hash) schedulePoll(fn, ms); }, ms);
+}
+
+// ------------------------------------------------------------------ router
+
+async function route() {
+  clearTimeout(pollTimer);
+  currentProjectId = null;
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  try {
+    switch (parts[0]) {
+      case "": return await pageHome();
+      case "project": return await pageProject(parts[1]);
+      case "login": return pageAuth("login");
+      case "signup": return pageAuth("signup");
+      case "dashboard": return await pageDashboard();
+      case "new": return await pageNew();
+      case "edit": return await pageEdit(parts[1]);
+      case "manage": return await pageManage(parts[1], parts[2]);
+      case "admin": return await pageAdmin(parts[1]);
+      default: app.innerHTML = `<div class="card"><h1>Page not found</h1><a href="#/">Go home</a></div>`;
+    }
+  } catch (err) {
+    if (/sign in/i.test(err.message)) { requireLogin(); return; }
+    app.innerHTML = `<div class="card"><h1>Something went wrong</h1><p>${esc(err.message)}</p><a href="#/">Go home</a></div>`;
+  }
+}
+
+// ------------------------------------------------------------------ chatbot
+
+const chatHistory = [];
+function chatAppend(role, text) {
+  const d = document.createElement("div");
+  d.className = `msg ${role}`; d.textContent = text;
+  $("#chat-log").append(d);
+  $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+  return d;
+}
+function initChat() {
+  const panel = $("#chat-panel"), toggle = $("#chat-toggle");
+  const setOpen = (open) => {
+    panel.classList.toggle("open", open); toggle.setAttribute("aria-expanded", open);
+    if (open) {
+      if (!chatHistory.length) chatAppend("assistant", "Hi! I'm the Quickfund AI assistant. I can help you create a project, understand the AI review, verify your bank, back a project, or get refunds. What can I help with?");
+      $("#chat-input").focus();
+    }
+  };
+  toggle.addEventListener("click", () => setOpen(!panel.classList.contains("open")));
+  $("#chat-close").addEventListener("click", () => setOpen(false));
+  $("#chat-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("#chat-input"); const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    chatAppend("user", text);
+    chatHistory.push({ role: "user", content: text });
+    const pending = chatAppend("assistant", "…");
+    try {
+      const r = await api("/api/chat", { method: "POST", body: { messages: chatHistory, projectId: currentProjectId } });
+      pending.textContent = r.reply;
+      chatHistory.push({ role: "assistant", content: r.reply });
+    } catch (err) {
+      pending.textContent = `Sorry, ${err.message}`;
+      chatHistory.pop();
+    }
+  });
+}
+
+// ------------------------------------------------------------------ boot
+
+(async () => {
+  await loadConfig();
+  initChat();
+  window.addEventListener("hashchange", route);
+  route();
+})();
