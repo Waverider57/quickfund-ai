@@ -177,10 +177,28 @@ if (!db.prepare("PRAGMA table_info(campaigns)").all().some((c) => c.name === "ki
     COMMIT;
     PRAGMA foreign_keys = ON;`);
 }
-// Migration: backer location (country code + state/province) for creator reports.
-const pledgeCols = db.prepare("PRAGMA table_info(pledges)").all().map((c) => c.name);
-if (!pledgeCols.includes("backer_country")) db.exec("ALTER TABLE pledges ADD COLUMN backer_country TEXT");
-if (!pledgeCols.includes("backer_region")) db.exec("ALTER TABLE pledges ADD COLUMN backer_region TEXT");
+// Additive migrations: columns added after the first release.
+function addColumns(table, defs) {
+  const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  for (const [name, type] of Object.entries(defs)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+}
+addColumns("pledges", {
+  backer_country: "TEXT",            // ISO country code, for creator reports
+  backer_region: "TEXT",             // state/province code or free text
+  currency: "TEXT",                  // charge currency (lowercase ISO)
+  charge_id: "TEXT",                 // Stripe charge (source of the payout transfer)
+  stripe_fee_cents: "INTEGER",       // Stripe's processing fee for this charge
+  platform_fee_cents: "INTEGER",     // Quikfund's fee, set at payout
+  transfer_ref: "TEXT",              // payout transfer to the creator
+  transfer_cents: "INTEGER",
+  transferred_at: "TEXT",
+  payout_error: "TEXT",              // last payout failure, shown to the creator
+});
+addColumns("users", {
+  stripe_account_id: "TEXT",         // creator's Stripe Connect Express account
+  payouts_ready: "INTEGER NOT NULL DEFAULT 0",
+  stripe_checked_at: "TEXT",
+});
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS campaigns_platform_audience ON campaigns(audience) WHERE kind = 'platform'");
 
 export const json = {

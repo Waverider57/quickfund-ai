@@ -12,6 +12,7 @@ const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
 const toDate = (v) => new Date(/^\d{4}-\d{2}-\d{2} \d/.test(v) ? v.replace(" ", "T") + "Z" : v);
 const fmtDate = (iso) => (iso ? toDate(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—");
 const todayStr = () => new Date().toLocaleDateString("en-CA");
+const cur = () => (config?.currency || "cad").toUpperCase();
 
 async function api(path, opts = {}) {
   const init = { method: opts.method || "GET", headers: {} };
@@ -53,6 +54,7 @@ function renderNav() {
   });
   const notes = [];
   if (config.paymentProvider === "demo") notes.push("Demo payments: no real money moves (test card 4242 4242 4242 4242)");
+  else if (config.stripeTestMode) notes.push("Stripe test mode: no real charges (test card 4242 4242 4242 4242)");
   if (!config.ai.enabled) notes.push("AI offline: using rule-based review and FAQ answers");
   notes.push("Marketing channels run in simulation mode");
   $("#demo-banner").hidden = false;
@@ -169,7 +171,7 @@ async function openPledgeDialog(p) {
     <form method="dialog" id="pledge-form">
       <h2>${p.isOwner ? "Contribute to your project" : `Back “${esc(p.title)}”`}</h2>
       ${p.isOwner ? `<p class="notice small">Your contribution will be shown publicly as a creator contribution.</p>` : ""}
-      <div class="field"><label for="amt">Amount (USD)</label>
+      <div class="field"><label for="amt">Amount (${cur()})</label>
         <div class="row" style="gap:.4rem;margin-bottom:.4rem">${[10, 25, 50, 100, 250].map((a) => `<button type="button" class="btn small" data-amt="${a}">$${a}</button>`).join("")}</div>
         <input id="amt" type="number" min="1" step="1" required value="25"></div>
       <div class="field"><label for="pname">Name</label><input id="pname" required value="${esc(u?.name || "")}"></div>
@@ -296,7 +298,8 @@ function requireLogin() {
 
 async function pageDashboard() {
   if (!requireLogin()) return;
-  const [projects, banks] = await Promise.all([api("/api/my/projects"), api("/api/bank-accounts")]);
+  const stripeMode = config.paymentProvider === "stripe";
+  const [projects, banks] = await Promise.all([api("/api/my/projects"), stripeMode ? [] : api("/api/bank-accounts")]);
   app.innerHTML = `
     <div class="row"><h1 style="margin:0">Your dashboard</h1><span class="spacer"></span><a class="btn primary" href="#/new">Start a project</a></div>
     <h2 style="margin-top:1.5rem">Projects</h2>
@@ -311,9 +314,10 @@ async function pageDashboard() {
           ${["draft", "needs_changes", "scheduled"].includes(p.status) ? `<a class="btn small" href="#/edit/${p.id}">Edit</a>` : ""}
           <a class="btn small" href="#/manage/${p.id}">Manage</a></td></tr>`).join("")}</tbody></table></div>`
       : `<div class="card"><p style="margin:0">You haven't created a project yet. <a href="#/new">Start one now.</a></p></div>`}
-    <h2 style="margin-top:2rem">Payout bank accounts</h2>
+    <h2 style="margin-top:2rem">${stripeMode ? "Payouts" : "Payout bank accounts"}</h2>
     <div id="banks"></div>`;
-  renderBanks($("#banks"), banks, () => pageDashboard());
+  if (stripeMode) renderPayoutSetup($("#banks"));
+  else renderBanks($("#banks"), banks, () => pageDashboard());
 }
 
 function renderBanks(el, banks, onChange) {
@@ -375,7 +379,8 @@ async function pageNew() {
 
 async function pageEdit(id) {
   if (!requireLogin()) return;
-  const [p, banks] = await Promise.all([api(`/api/projects/${id}`), api("/api/bank-accounts")]);
+  const stripeMode = config.paymentProvider === "stripe";
+  const [p, banks] = await Promise.all([api(`/api/projects/${id}`), stripeMode ? [] : api("/api/bank-accounts")]);
   currentProjectId = p.id;
   if (!["draft", "needs_changes", "scheduled", "in_review"].includes(p.status)) { location.replace(`#/manage/${id}`); return; }
   const verified = banks.filter((b) => b.status === "verified");
@@ -411,7 +416,7 @@ async function pageEdit(id) {
 
       <section class="card">
         <h2>Funding & budget</h2>
-        <div class="field"><label for="goal">Amount you need to raise (USD)</label><input id="goal" type="number" min="100" step="1" value="${p.goalCents ? p.goalCents / 100 : ""}">
+        <div class="field"><label for="goal">Amount you need to raise (${cur()})</label><input id="goal" type="number" min="100" step="1" value="${p.goalCents ? p.goalCents / 100 : ""}">
           <p class="hint" id="goal-hint"></p></div>
         <div class="field"><label>Budget line items <span class="hint">Should add up to within 15% of your goal.</span></label>
           <div id="budget-rows">${items.map(budgetRow).join("")}</div>
@@ -426,17 +431,18 @@ async function pageEdit(id) {
           <p class="hint">Once approved, your project goes live automatically on this date.</p></div>
       </section>
 
-      <section class="card">
+      ${stripeMode ? `<section class="card"><h2>Payouts</h2><div id="payout-setup"></div></section>` : `<section class="card">
         <h2>Payout bank account</h2>
         ${verified.length ? `<div class="field"><label for="bank-select">Funds will be paid to</label><select id="bank-select"><option value="">Select a verified account…</option>${verified.map((b) => `<option value="${b.id}" ${b.id === p.bankAccountId ? "selected" : ""}>${esc(b.bankName)} •••• ${esc(b.last4)}</option>`).join("")}</select></div>`
           : `<p class="notice warn">You need a verified bank account before you can submit. <a href="#/dashboard">Add one on your dashboard.</a></p>`}
-      </section>
+      </section>`}
 
       <div class="row"><button class="btn" id="save-btn">Save draft</button><span class="spacer"></span>
         <button type="button" class="btn primary" id="submit-btn" ${p.status === "scheduled" ? "disabled" : ""}>Submit for AI review</button></div>
       ${p.status === "scheduled" ? `<p class="small muted" style="text-align:right">Approved. Saving any change sends the project back for review.</p>` : ""}
     </form>`;
 
+  if (stripeMode) renderPayoutSetup($("#payout-setup"), { compact: true });
   const form = $("#edit-form");
   const collect = () => ({
     title: $("#title").value, category: $("#category").value, description: $("#description").value, story: $("#story").value,
@@ -548,6 +554,7 @@ function manageOverview(el, p) {
       <div class="card"><div class="muted small">Goal supporters see today</div><div class="stat-big">${money(p.displayedGoalCents)}</div><div class="small muted">Rises toward your full goal as the end date nears.</div></div>
       <div class="card"><div class="muted small">Timeline</div><div class="stat-big">${p.status === "live" ? `${p.daysLeft} days left` : esc(p.status.replace("_", " "))}</div><div class="small muted">${p.startAt ? `${fmtDate(p.startAt)} → ${fmtDate(p.endAt)}` : `Launch: ${esc(p.launchDate || "not set")} · ${p.durationDays} days`}</div></div>
     </div>
+    ${payoutCard(p)}
     <div class="grid" style="margin-top:1.25rem">
       <section class="card stack">
         <h2>Fund your own project</h2>
@@ -556,12 +563,13 @@ function manageOverview(el, p) {
       </section>
       <section class="card stack">
         <h2>Delete project</h2>
+        ${p.payout?.paidCount ? `<p class="muted">Funds from this project have been paid out to you, so it can't be deleted with automatic refunds. Contact support if a backer needs a refund.</p>` : `
         <p class="muted">Deleting removes the project and refunds every backer in full to their original card${p.raisedCents ? ` (${money(p.raisedCents)} across ${p.backers} pledges)` : ""}. This can't be undone.</p>
-        <button class="btn danger" id="delete-btn">Delete project and refund backers</button>
+        <button class="btn danger" id="delete-btn">Delete project and refund backers</button>`}
       </section>
     </div>`;
   $("#self-fund")?.addEventListener("click", () => openPledgeDialog(p));
-  $("#delete-btn").addEventListener("click", (e) => {
+  $("#delete-btn")?.addEventListener("click", (e) => {
     const typed = prompt(`Type DELETE to remove "${p.title}" and refund ${p.backers} pledge(s).`);
     if (typed !== "DELETE") return;
     busy(e.currentTarget, async () => {
@@ -570,6 +578,69 @@ function manageOverview(el, p) {
       location.hash = "#/dashboard";
     });
   });
+}
+
+function payoutCard(p) {
+  const s = p.payout;
+  if (!s || (!s.grossCents && !s.otherModeCount)) return "";
+  const status = {
+    held: ["Held until your campaign ends", "Pledges are kept safe in Quikfund AI's Stripe account while your campaign runs, so backers can be refunded if the project is deleted."],
+    processing: ["Sending to Stripe", "Your campaign has ended. Payouts are being sent to your Stripe account."],
+    waiting: ["Waiting on you", esc(s.lastError || "Finish your payout setup to receive your funds.")],
+    paid: ["Paid", "Every pledge has been sent to your Stripe account. Stripe deposits it in your bank on your payout schedule."],
+    none: ["—", ""],
+  }[s.status];
+  const row = (label, cents, note = "") => `<tr><td>${label}${note ? ` <span class="small muted">${note}</span>` : ""}</td><td class="num">${cents < 0 ? "−" + money(-cents, 2) : money(cents, 2)}</td></tr>`;
+  return `<section class="card" style="margin-top:1.25rem">
+    <div class="row"><h2 style="margin:0">Payout</h2><span class="pill ${s.status === "paid" ? "verified" : s.status === "waiting" ? "needs_changes" : ""}">${status[0]}</span><span class="spacer"></span>
+      ${config.paymentProvider === "stripe" ? `<a class="btn small" href="#/payouts">Payout settings</a>` : ""}</div>
+    <p class="small muted">${status[1]}</p>
+    <div class="table-wrap"><table style="max-width:520px"><tbody>
+      ${row("Pledges", s.grossCents)}
+      ${row("Stripe card processing", -s.stripeFeesCents, s.stripeFeesKnown ? "" : "(some fees not known yet)")}
+      ${row(`Quikfund AI fee (${s.feePercent}%)`, -s.platformFeeCents)}
+      <tr><td><strong>${s.status === "paid" ? "Paid to you" : "You'll receive (estimate)"}</strong></td><td class="num"><strong>${money(s.status === "paid" ? s.paidCents : s.estimatedNetCents, 2)}</strong></td></tr>
+      ${s.paidCount && s.status !== "paid" ? row("Already sent", s.paidCents) : ""}
+    </tbody></table></div>
+    <p class="small muted" style="margin:.5rem 0 0">Amounts in ${esc(s.currency.toUpperCase())}.${s.otherModeCount ? ` ${s.otherModeCount} test pledge(s) made before real payments were turned on aren't included.` : ""}</p>
+  </section>`;
+}
+
+// Stripe Connect payout setup (creators receive funds into their own Stripe account).
+async function renderPayoutSetup(el, { compact = false, flash = "" } = {}) {
+  el.innerHTML = `<p class="muted small">Checking payout status…</p>`;
+  let a;
+  try { a = await api("/api/payouts/account"); }
+  catch (e) { el.innerHTML = `<p class="notice error">${esc(e.message)}</p>`; return; }
+  const fees = `When your campaign ends, each pledge is sent to you minus Stripe's card processing fee and Quikfund AI's ${a.feePercent}% fee. Stripe then deposits it in your bank account in ${esc(a.currency.toUpperCase())}.`;
+  const state = a.ready
+    ? `<p class="notice" style="margin:0 0 .8rem">✓ Payouts are set up. You're ready to receive funds.</p>`
+    : a.connected
+      ? `<p class="notice warn" style="margin:0 0 .8rem">Your Stripe setup isn't finished${a.requirementsDue ? ` (${a.requirementsDue} item${a.requirementsDue === 1 ? "" : "s"} still needed)` : ""}. You can't submit a project until it is.</p>`
+      : `<p class="notice warn" style="margin:0 0 .8rem">Set up payouts before you submit a project. Stripe verifies your identity and Canadian bank account. It takes about 5 minutes.</p>`;
+  el.innerHTML = `${flash}${state}
+    <div class="row">
+      ${a.ready ? "" : `<button type="button" class="btn primary" id="onboard-btn">${a.connected ? "Continue Stripe setup" : "Set up payouts with Stripe"}</button>`}
+      ${a.connected && a.detailsSubmitted ? `<button type="button" class="btn" id="stripe-dash-btn">Open Stripe dashboard</button>` : ""}
+    </div>
+    ${compact ? "" : `<p class="small muted" style="margin:.8rem 0 0">${fees}</p>`}
+    ${a.testMode ? `<p class="small muted" style="margin:.5rem 0 0">Stripe test mode: use Stripe's test data during setup. No real identity checks or money.</p>` : ""}`;
+  $("#onboard-btn", el)?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    const { url } = await api("/api/payouts/onboard", { method: "POST" });
+    location.href = url;
+  }));
+  $("#stripe-dash-btn", el)?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    const { url } = await api("/api/payouts/dashboard", { method: "POST" });
+    window.open(url, "_blank", "noopener");
+  }));
+}
+
+async function pagePayouts(result) {
+  if (!requireLogin()) return;
+  app.innerHTML = `<div class="card" style="max-width:640px;margin:1rem auto"><h1>Payouts</h1><div id="payout-setup"></div>
+    <p style="margin:1rem 0 0"><a href="#/dashboard">Back to dashboard</a></p></div>`;
+  const flash = result === "expired" ? `<p class="notice warn" style="margin:0 0 .8rem">That setup link expired. Click the button to continue where you left off.</p>` : "";
+  renderPayoutSetup($("#payout-setup"), { flash });
 }
 
 async function manageBackers(el, p) {
@@ -745,8 +816,8 @@ async function manageMarketing(el, p) {
         <fieldset class="field" style="border:0;padding:0"><legend style="font-weight:600;margin-bottom:.4rem">Channels</legend>
           <div class="inline-options">${Object.entries(chNames).map(([k, n]) => `<label><input type="checkbox" name="ch" value="${k}" checked> ${esc(n)}</label>`).join("")}</div></fieldset>
         <div class="row" style="align-items:flex-start">
-          <div class="field" style="flex:1"><label for="daily">Daily ad budget (USD)</label><input id="daily" type="number" min="5" value="100"></div>
-          <div class="field" style="flex:1"><label for="cpa">Target cost per backer (USD)</label><input id="cpa" type="number" min="1" value="15"></div>
+          <div class="field" style="flex:1"><label for="daily">Daily ad budget (${cur()})</label><input id="daily" type="number" min="5" value="100"></div>
+          <div class="field" style="flex:1"><label for="cpa">Target cost per backer (${cur()})</label><input id="cpa" type="number" min="1" value="15"></div>
         </div>
         <button class="btn primary">Start marketing agents</button>
       </form>`;
@@ -847,9 +918,9 @@ async function platformCampaignTab(el, audience) {
       <fieldset class="field" style="border:0;padding:0"><legend style="font-weight:600;margin-bottom:.4rem">Channels</legend>
         <div class="inline-options">${Object.entries(config.channels).map(([k, n]) => `<label><input type="checkbox" name="ch" value="${k}" checked> ${esc(n)}</label>`).join("")}</div></fieldset>
       <div class="row" style="align-items:flex-start">
-        <div class="field" style="flex:1"><label for="daily">Daily ad budget (USD)</label><input id="daily" type="number" min="5" value="${a.daily}"></div>
-        <div class="field" style="flex:1"><label for="cpa">Target cost per ${a.unit} (USD)</label><input id="cpa" type="number" min="1" value="${a.cpa}"></div>
-        <div class="field" style="flex:1"><label for="value">Value of one ${a.unit} (USD)</label><input id="value" type="number" min="1" value="${a.value}"></div>
+        <div class="field" style="flex:1"><label for="daily">Daily ad budget (${cur()})</label><input id="daily" type="number" min="5" value="${a.daily}"></div>
+        <div class="field" style="flex:1"><label for="cpa">Target cost per ${a.unit} (${cur()})</label><input id="cpa" type="number" min="1" value="${a.cpa}"></div>
+        <div class="field" style="flex:1"><label for="value">Value of one ${a.unit} (${cur()})</label><input id="value" type="number" min="1" value="${a.value}"></div>
       </div>
       <button class="btn primary">Start marketing agents</button>
     </form>`;
@@ -902,6 +973,7 @@ async function route() {
       case "edit": return await pageEdit(parts[1]);
       case "manage": return await pageManage(parts[1], parts[2]);
       case "admin": return await pageAdmin(parts[1]);
+      case "payouts": return await pagePayouts(parts[1]);
       default: app.innerHTML = `<div class="card"><h1>Page not found</h1><a href="#/">Go home</a></div>`;
     }
   } catch (err) {

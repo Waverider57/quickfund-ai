@@ -17,7 +17,7 @@ You don't need to configure anything for a local demo. Copy `.env.example` to `.
 | Setting | What it enables | Without it |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Claude reviews projects (including photos), answers chat, researches keywords, writes ad copy | Rule-based review, FAQ chatbot, template copy |
-| `STRIPE_SECRET_KEY` + `STRIPE_PUBLISHABLE_KEY` | Real credit/debit card payments and refunds through Stripe (3-D Secure supported) | Demo payments: card format is checked, no money moves |
+| `STRIPE_SECRET_KEY` + `STRIPE_PUBLISHABLE_KEY` | Real card payments, refunds and creator payouts through Stripe and Stripe Connect (see [Payments and payouts](#payments-and-payouts)) | Demo payments: card format is checked, no money moves |
 | `ADMIN_EMAILS` | The **Platform marketing** page, where admins market Quikfund AI itself | No one can run platform campaigns |
 
 A banner at the top of every page shows which features are running in demo or simulation mode.
@@ -33,11 +33,32 @@ A banner at the top of every page shows which features are running in demo or si
 | Delete project → backers refunded | `DELETE /api/projects/:id` refunds every pledge to its original card first. If any refund fails, the project is **not** deleted, so no backer is left without a refund. |
 | Creator can fund their own project | Allowed; shown publicly as a "creator contribution". |
 | Credit or debit cards | [src/payments.js](src/payments.js). With Stripe, the card number never touches this server. |
-| Creator selects a bank, system verifies it | [src/banks.js](src/banks.js): ABA routing checksum → routing number matches the chosen bank → two micro-deposits the creator must confirm (3 attempts). Projects can't be submitted without a verified bank. |
+| Creator's bank is verified | With Stripe: creators set up payouts through Stripe Connect, and Stripe verifies their identity and bank. In demo mode: [src/banks.js](src/banks.js) checks the routing number and runs simulated micro-deposits. Either way, projects can't be submitted until this is done. |
 | AI chatbot for creators and supporters | Floating chat on every page; it knows which project page you're viewing. |
 | Projected goal that rises over time | [src/goal.js](src/goal.js): supporters see a goal that starts at 35% of the real goal and rises toward 100% by the end date. It always stays at least 25% above the amount raised. Creators see the real goal on their dashboard. |
 | Creator reports | Project → Manage → **Reports**, built in [src/reports.js](src/reports.js): totals, average and median pledge, funding per day, pledge sizes, top countries and states, every backer ranked by total given (with state/province and country, CSV export), and a map of where the top 100 backers are. |
 | AI marketing agents | [src/marketing/](src/marketing/), see below. |
+
+## Payments and payouts
+
+**Model: keep what you raise, in CAD, 5% platform fee.** All in [src/payments.js](src/payments.js) and [src/payouts.js](src/payouts.js).
+
+1. **Creators connect to Stripe.** Dashboard → Payouts → *Set up payouts with Stripe* creates a Stripe Connect **Express** account (country `PAYOUT_COUNTRY`) and opens Stripe's hosted onboarding, where Stripe verifies identity and the bank account. A project can't be submitted until the account can receive transfers.
+2. **Backers are charged when they pledge.** The charge goes to Quikfund AI's Stripe account (in `CURRENCY`) and is held there while the campaign runs, so deleting a project can still refund everyone.
+3. **When the campaign ends,** the scheduler transfers each pledge to the creator's account: pledge − Stripe's processing fee − `PLATFORM_FEE_PERCENT`. Each transfer is tied to the backer's charge (`source_transaction`) and has an idempotency key, so it's safe to retry. If the creator's Stripe setup isn't finished, payouts wait and retry automatically.
+4. Stripe deposits the money in the creator's bank on their payout schedule. Creators see a breakdown and status on their project's **Overview** tab, and can open their Stripe Express dashboard from **Payouts**.
+
+After a project has been paid out, it can't be deleted with automatic refunds; refunds go through support and the Stripe dashboard.
+
+### Turning on real payments
+
+1. Create a Stripe account for Quikfund AI (Canada) and complete business verification.
+2. In the Stripe dashboard, turn on **Connect** and complete the platform profile (marketplace, Express accounts, Quikfund AI pays Stripe fees and handles refunds and disputes).
+3. Add the **test** keys (`sk_test_…`, `pk_test_…`) on Render, then run a full cycle: set up payouts as a creator with Stripe's test data, pledge with test card 4242 4242 4242 4242, end the campaign, and check the transfer in Stripe.
+4. Put terms of service, a refund policy and a contact address on the site (Stripe checks for these).
+5. Replace the keys with live ones (`sk_live_…`, `pk_live_…`).
+
+Demo pledges made before Stripe was turned on stay in the database but are never paid out; they're listed separately on the payout card.
 
 ## Reports
 
@@ -94,8 +115,8 @@ To set up an admin, sign up, put that email in `ADMIN_EMAILS`, and restart. **Pl
 
 ## Before taking real money
 
-- **Payouts:** payment collection and refunds work with Stripe. Paying creators out to their verified bank needs Stripe Connect (or similar), and the demo micro-deposits must be replaced with real ones or with Plaid Auth.
-- **Legal and compliance:** you need terms of service, a refund policy, KYC on creators (Stripe Connect handles most of this), and tax reporting (1099-K).
+- **Legal and compliance:** you need terms of service, a refund policy and a privacy policy. Stripe Connect handles identity checks on creators and their tax reporting (for Canada, Stripe may need creators' tax details). Talk to an accountant about GST/HST on the platform fee.
+- **Disputes:** with separate charges and transfers, Quikfund AI's Stripe account is responsible for chargebacks, including after a creator has been paid.
 - **Projected goal:** showing supporters a lower goal than the real one should be disclosed in your terms.
 - **Infrastructure:** SQLite and local file uploads suit a single server. For scale, move to Postgres and object storage (S3 or similar).
 - **Security:** put HTTPS in front and set `NODE_ENV=production` (this makes cookies secure-only).

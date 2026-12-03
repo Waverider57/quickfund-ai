@@ -7,6 +7,7 @@ import { z } from "zod";
 import fs from "node:fs";
 import path from "node:path";
 import { platformBrief, PLATFORM_SEEDS, platformFallbackCopy } from "./marketing/platform.js";
+import * as payments from "./payments.js";
 
 const MODEL = process.env.CLAUDE_MODEL || "claude-opus-5-5";
 // On a safety-classifier refusal the API re-runs the request on a fallback model
@@ -207,12 +208,15 @@ const CHAT_SYSTEM = `You are Quikfund AI's help assistant. You help two kinds of
 How Quikfund AI works:
 - Creators sign up, create a project with a title, category, description, story, a budget (line items plus an explanation of how the money will be spent), a funding goal, a campaign length of 30-60 days, and a launch date.
 - Media: exactly one optional video and up to five photos per project. At least one photo is required.
-- Before a project can launch, the creator must add and verify a payout bank account: choose the bank, enter routing and account numbers, then confirm two small test deposits (under $1 each). Three wrong attempts locks that bank record and it must be added again.
+${payments.provider === "stripe"
+  ? `- Before submitting a project, the creator sets up payouts with Stripe (Dashboard -> Payouts -> "Set up payouts with Stripe"). Stripe verifies their identity and Canadian bank account; it takes about 5 minutes. Quikfund AI never sees their bank details.
+- Pledges are in ${payments.CURRENCY.toUpperCase()}. "Keep what you raise": creators receive what was raised even if the goal isn't reached. Backers are charged when they pledge; the money is held by Quikfund AI until the campaign ends, then each pledge is sent to the creator's Stripe account minus Stripe's card processing fee and Quikfund AI's ${payments.PLATFORM_FEE_PERCENT}% fee. Stripe then deposits it in the creator's bank on their Stripe payout schedule. The Overview tab of a project shows the payout status and amounts.`
+  : `- Before a project can launch, the creator must add and verify a payout bank account: choose the bank, enter routing and account numbers, then confirm two small test deposits (under $1 each). Three wrong attempts locks that bank record and it must be added again.`}
 - Every project gets an AI review before going live. The result is approve, needs changes (with specific fixes), or reject (policy violations such as illegal goods, investment offerings, or fraud). After fixing issues, the creator resubmits.
 - Approved projects go live automatically on their launch date.
 - Supporters pay with a credit or debit card. Creators may also back their own project; that contribution is labelled as a creator contribution.
 - Projects show a projected goal that starts lower than the full goal and rises as the end date approaches or as donations come in. Creators always see their full goal on their dashboard.
-- A creator can delete a project at any time before payout; every backer is then refunded in full to their original card. Refunds usually show within 5-10 business days.
+- A creator can delete a project at any time before its funds are paid out (that is, while it's live or before payout at the end); every backer is then refunded in full to their original card. Refunds usually show within 5-10 business days. After payout, refund requests go to support.
 - Creators can start AI marketing agents that research high-intent keywords, write hundreds of ad and post variations, run campaigns on social media, email, Google Ads, YouTube Ads, TikTok Ads and Bing Ads, optimise bids automatically, and move budget toward the channels that perform best. More agents are added automatically when the workload grows.
 
 If you do not know something (for example, a specific project's private details or a payout date), say so and suggest the creator dashboard or contacting support@quikfundai.ca. Never ask for full card numbers, bank account numbers or passwords.`;

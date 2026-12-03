@@ -8,47 +8,141 @@
 import crypto from "node:crypto";
 
 const STRIPE_KEY = process.env.STRIPE_SECRET_KEY;
+// Override only for local testing against a mock Stripe server.
+const STRIPE_API = (process.env.STRIPE_API_BASE || "https://api.stripe.com").replace(/\/$/, "");
 export const provider = STRIPE_KEY && process.env.STRIPE_PUBLISHABLE_KEY ? "stripe" : "demo";
 export const publishableKey = provider === "stripe" ? process.env.STRIPE_PUBLISHABLE_KEY : null;
+export const testMode = provider === "stripe" && STRIPE_KEY.startsWith("sk_test_");
+
+// Pledges are charged in this currency, and creators are paid out in it.
+export const CURRENCY = (process.env.CURRENCY || "cad").toLowerCase();
+// Country of creators' Stripe accounts (they must be able to receive CURRENCY).
+export const PAYOUT_COUNTRY = (process.env.PAYOUT_COUNTRY || "CA").toUpperCase();
+// Quikfund's share of each pledge, taken from the creator's payout.
+export const PLATFORM_FEE_PERCENT = Math.min(50, Math.max(0, Number(process.env.PLATFORM_FEE_PERCENT ?? 5)));
 
 export class PaymentError extends Error {}
 
-async function stripe(method, pathname, params) {
+async function stripe(method, pathname, params, { idempotencyKey } = {}) {
   const body = params ? new URLSearchParams(params).toString() : undefined;
-  const res = await fetch(`https://api.stripe.com/v1/${pathname}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${STRIPE_KEY}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body,
-  });
+  const headers = {
+    Authorization: `Bearer ${STRIPE_KEY}`,
+    "Content-Type": "application/x-www-form-urlencoded",
+  };
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  const res = await fetch(`${STRIPE_API}/v1/${pathname}`, { method, headers, body });
   const data = await res.json();
   if (!res.ok) throw new PaymentError(data.error?.message || `Stripe error ${res.status}`);
   return data;
 }
 
-// ---------- Stripe ----------
+// ---------- Stripe: charging backers ----------
+// "Separate charges and transfers": the backer pays Quikfund AI's Stripe account.
+// The money is held there until the campaign ends, then transferred to the
+// creator's connected account (see payouts.js).
 
 export async function createIntent({ amountCents, projectId, email }) {
   const pi = await stripe("POST", "payment_intents", {
     amount: String(amountCents),
-    currency: "usd",
+    currency: CURRENCY,
     "payment_method_types[]": "card",
     receipt_email: email,
+    transfer_group: `project_${projectId}`,
     "metadata[project_id]": String(projectId),
   });
   return { intentId: pi.id, clientSecret: pi.client_secret };
 }
 
 export async function verifyIntent({ intentId, amountCents, projectId }) {
-  const pi = await stripe("GET", `payment_intents/${encodeURIComponent(intentId)}?expand[]=latest_charge`);
+  const pi = await stripe("GET", `payment_intents/${encodeURIComponent(intentId)}?expand[]=latest_charge.balance_transaction`);
   if (pi.status !== "succeeded") throw new PaymentError("Payment has not completed.");
-  if (pi.amount !== amountCents || pi.metadata?.project_id !== String(projectId)) {
+  if (pi.amount !== amountCents || pi.currency !== CURRENCY || pi.metadata?.project_id !== String(projectId)) {
     throw new PaymentError("Payment does not match this pledge.");
   }
-  const card = pi.latest_charge?.payment_method_details?.card || {};
-  return { ref: pi.id, brand: card.brand || "card", last4: card.last4 || "", funding: card.funding || "unknown" };
+  const charge = pi.latest_charge || {};
+  const card = charge.payment_method_details?.card || {};
+  const bt = charge.balance_transaction;
+  return {
+    ref: pi.id, chargeId: charge.id || null,
+    brand: card.brand || "card", last4: card.last4 || "", funding: card.funding || "unknown",
+    // Stripe's processing fee, when the balance is in the same currency.
+    feeCents: bt && typeof bt === "object" && bt.currency === CURRENCY ? bt.fee : null,
+  };
+}
+
+// Stripe's fee for a charge, for pledges where it wasn't known at payment time.
+export async function chargeFee(chargeId) {
+  const ch = await stripe("GET", `charges/${encodeURIComponent(chargeId)}?expand[]=balance_transaction`);
+  const bt = ch.balance_transaction;
+  if (!bt || typeof bt !== "object") throw new PaymentError("Stripe hasn't settled this charge yet.");
+  if (bt.currency !== CURRENCY) throw new PaymentError(`Charge settled in ${bt.currency.toUpperCase()}, expected ${CURRENCY.toUpperCase()}.`);
+  return bt.fee;
+}
+
+// Charge id and fee for a PaymentIntent (pledges recorded before charge ids were stored).
+export async function intentCharge(intentId) {
+  const pi = await stripe("GET", `payment_intents/${encodeURIComponent(intentId)}?expand[]=latest_charge.balance_transaction`);
+  const ch = pi.latest_charge;
+  if (!ch || typeof ch !== "object") throw new PaymentError("No charge found for this payment.");
+  const bt = ch.balance_transaction;
+  return { chargeId: ch.id, feeCents: bt && typeof bt === "object" && bt.currency === CURRENCY ? bt.fee : null };
+}
+
+// ---------- Stripe Connect: paying creators ----------
+
+export async function createConnectedAccount({ email, userId }) {
+  const acct = await stripe("POST", "accounts", {
+    type: "express",
+    country: PAYOUT_COUNTRY,
+    email,
+    "capabilities[transfers][requested]": "true",
+    "business_profile[product_description]": "Crowdfunding project on Quikfund AI",
+    "metadata[user_id]": String(userId),
+  }, { idempotencyKey: `qf_account_user_${userId}` });
+  return acct.id;
+}
+
+// One-time link to Stripe's hosted onboarding (identity + bank account).
+export async function onboardingLink(accountId, { returnUrl, refreshUrl }) {
+  const link = await stripe("POST", "account_links", {
+    account: accountId, type: "account_onboarding", return_url: returnUrl, refresh_url: refreshUrl,
+  });
+  return link.url;
+}
+
+export async function accountStatus(accountId) {
+  const a = await stripe("GET", `accounts/${encodeURIComponent(accountId)}`);
+  const due = [...(a.requirements?.currently_due || []), ...(a.requirements?.past_due || [])];
+  return {
+    detailsSubmitted: Boolean(a.details_submitted),
+    payoutsEnabled: Boolean(a.payouts_enabled),
+    transfersActive: a.capabilities?.transfers === "active",
+    ready: Boolean(a.details_submitted && a.payouts_enabled && a.capabilities?.transfers === "active"),
+    requirementsDue: [...new Set(due)],
+    disabledReason: a.requirements?.disabled_reason || null,
+  };
+}
+
+// Link to the creator's Stripe Express dashboard (payout history, bank details).
+export async function dashboardLink(accountId) {
+  const l = await stripe("POST", `accounts/${encodeURIComponent(accountId)}/login_links`);
+  return l.url;
+}
+
+// Send one pledge's net amount to the creator. source_transaction ties the
+// transfer to the backer's charge, so it goes through even while those funds
+// are still pending in Quikfund's balance. The idempotency key makes retries safe.
+export async function transferToCreator({ pledgeId, amountCents, accountId, chargeId, projectId }) {
+  const tr = await stripe("POST", "transfers", {
+    amount: String(amountCents),
+    currency: CURRENCY,
+    destination: accountId,
+    source_transaction: chargeId,
+    transfer_group: `project_${projectId}`,
+    "metadata[pledge_id]": String(pledgeId),
+    "metadata[project_id]": String(projectId),
+  }, { idempotencyKey: `qf_transfer_pledge_${pledgeId}` });
+  return tr.id;
 }
 
 // ---------- Demo ----------
@@ -88,6 +182,10 @@ export function chargeDemoCard({ number, expMonth, expYear, cvc, funding }) {
     last4: num.slice(-4),
     funding,
   };
+}
+
+export function demoTransfer() {
+  return `demo_tr_${crypto.randomBytes(8).toString("hex")}`;
 }
 
 // ---------- Refunds (both providers) ----------

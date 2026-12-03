@@ -14,6 +14,7 @@ import { CHANNELS, channelMode } from "./src/marketing/channels.js";
 import { AUDIENCES } from "./src/marketing/platform.js";
 import { COUNTRY_OPTIONS, REGION_OPTIONS, normalizeLocation } from "./src/geo.js";
 import { buildReport } from "./src/reports.js";
+import { processPayouts, payoutSummary, projectHasPayouts, refreshCreatorAccount } from "./src/payouts.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || "uploads");
@@ -100,6 +101,7 @@ function publicView(p, { owner = false } = {}) {
   if (owner) {
     Object.assign(view, {
       goalCents: p.goal_cents, review: p.review, reviewedAt: p.reviewed_at, bankAccountId: p.bank_account_id,
+      payout: payoutSummary(p),
     });
   }
   return view;
@@ -111,6 +113,9 @@ app.get("/api/config", (req, res) => {
   res.json({
     paymentProvider: payments.provider,
     stripePublishableKey: payments.publishableKey,
+    stripeTestMode: payments.testMode,
+    currency: payments.CURRENCY,
+    platformFeePercent: payments.PLATFORM_FEE_PERCENT,
     ai: aiStatus(),
     banks: BANKS.map(({ id, name }) => ({ id, name })),
     channels: Object.fromEntries(Object.entries(CHANNELS).map(([k, v]) => [k, v.name])),
@@ -289,8 +294,16 @@ app.delete("/api/projects/:id/video", requireUser, (req, res) => {
 app.post("/api/projects/:id/submit", requireUser, rateLimit({ windowMs: 3600e3, max: 15 }), wrap(async (req, res) => {
   const p = ownProject(req);
   if (!["draft", "needs_changes"].includes(p.status)) throw new HttpError(400, "This project has already been reviewed.");
-  const bank = p.bank_account_id && db.prepare("SELECT status FROM bank_accounts WHERE id = ? AND user_id = ?").get(p.bank_account_id, req.user.id);
-  if (bank?.status !== "verified") throw new HttpError(400, "Select a verified payout bank account before submitting.");
+  if (payments.provider === "stripe") {
+    // Creators are paid through Stripe Connect: their account must be able to receive transfers.
+    const u = db.prepare("SELECT stripe_account_id, payouts_ready FROM users WHERE id = ?").get(req.user.id);
+    let ready = Boolean(u.payouts_ready);
+    if (!ready && u.stripe_account_id) ready = Boolean((await refreshCreatorAccount(req.user.id))?.ready);
+    if (!ready) throw new HttpError(400, "Set up payouts with Stripe before submitting, so you can receive your funds.");
+  } else {
+    const bank = p.bank_account_id && db.prepare("SELECT status FROM bank_accounts WHERE id = ? AND user_id = ?").get(p.bank_account_id, req.user.id);
+    if (bank?.status !== "verified") throw new HttpError(400, "Select a verified payout bank account before submitting.");
+  }
   if (p.launch_date && p.launch_date < today()) throw new HttpError(400, "Launch date is in the past. Choose a new one.");
 
   saveFields(p.id, {}, { status: "in_review" });
@@ -310,6 +323,9 @@ app.post("/api/projects/:id/submit", requireUser, rateLimit({ windowMs: 3600e3, 
 // Delete a project: every successful pledge is refunded to the original card.
 app.delete("/api/projects/:id", requireUser, wrap(async (req, res) => {
   const p = ownProject(req);
+  if (projectHasPayouts(p.id)) {
+    throw new HttpError(400, "Funds from this project have already been paid out to you, so it can't be deleted with automatic refunds. Contact support for help with refunds.");
+  }
   const pledges = db.prepare("SELECT * FROM pledges WHERE project_id = ? AND status = 'succeeded'").all(p.id);
   const failures = [];
   let refunded = 0;
@@ -369,10 +385,11 @@ app.post("/api/projects/:id/pledges", rateLimit({ windowMs: 60000, max: 10 }), w
   const dupe = db.prepare("SELECT 1 FROM pledges WHERE provider_ref = ?").get(charge.ref);
   if (dupe) throw new HttpError(409, "This payment was already recorded.");
   const isCreator = req.user?.id === p.creator_id ? 1 : 0;
-  db.prepare(`INSERT INTO pledges (project_id, backer_id, backer_name, backer_email, amount_cents, is_creator, anonymous, message, card_brand, card_last4, card_funding, provider, provider_ref, backer_country, backer_region)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  db.prepare(`INSERT INTO pledges (project_id, backer_id, backer_name, backer_email, amount_cents, is_creator, anonymous, message, card_brand, card_last4, card_funding, provider, provider_ref, backer_country, backer_region, currency, charge_id, stripe_fee_cents)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(p.id, req.user?.id ?? null, name, email, amount, isCreator, req.body.anonymous ? 1 : 0, String(req.body.message || "").slice(0, 280) || null,
-      charge.brand, charge.last4, charge.funding, payments.provider, charge.ref, country, region);
+      charge.brand, charge.last4, charge.funding, payments.provider, charge.ref, country, region,
+      payments.CURRENCY, charge.chargeId ?? null, charge.feeCents ?? (payments.provider === "demo" ? 0 : null));
   res.json({ ok: true, isCreator: Boolean(isCreator), card: `${charge.brand} ${charge.funding} •••• ${charge.last4}`, project: publicView(getProject(p.id)) });
 }));
 
@@ -404,7 +421,7 @@ app.get("/api/projects/:id/report", requireUser, (req, res) => {
 app.get("/api/projects/:id/report/backers.csv", requireUser, (req, res) => {
   const p = ownProject(req);
   const { backers } = projectReport(p);
-  const csv = toCsv(["Rank", "Name", "Email", "State/Province", "Country", "Total (USD)", "Pledges", "Largest pledge (USD)", "First pledge (UTC)", "Last pledge (UTC)", "Anonymous publicly", "Creator"],
+  const csv = toCsv(["Rank", "Name", "Email", "State/Province", "Country", `Total (${payments.CURRENCY.toUpperCase()})`, "Pledges", `Largest pledge (${payments.CURRENCY.toUpperCase()})`, "First pledge (UTC)", "Last pledge (UTC)", "Anonymous publicly", "Creator"],
     backers.map((b) => [b.rank, b.name, b.email, b.regionName || "", b.countryName || "", (b.totalCents / 100).toFixed(2), b.pledges, (b.largestCents / 100).toFixed(2),
       b.firstAt, b.lastAt, b.anonymous ? "yes" : "no", b.isCreator ? "yes" : "no"]));
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -431,6 +448,41 @@ app.post("/api/bank-accounts/:id/verify", requireUser, (req, res) => {
   if (r.error) throw new HttpError(400, r.error);
   res.json({ ok: true });
 });
+
+// ------------------------------------------------------------------ creator payouts (Stripe Connect)
+
+const siteBase = (req) => (process.env.BASE_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
+
+app.get("/api/payouts/account", requireUser, wrap(async (req, res) => {
+  const out = { provider: payments.provider, currency: payments.CURRENCY, feePercent: payments.PLATFORM_FEE_PERCENT, testMode: payments.testMode };
+  if (payments.provider !== "stripe") return res.json({ ...out, connected: false, ready: false });
+  const u = db.prepare("SELECT stripe_account_id, payouts_ready FROM users WHERE id = ?").get(req.user.id);
+  if (!u.stripe_account_id) return res.json({ ...out, connected: false, ready: false });
+  const st = await refreshCreatorAccount(req.user.id);
+  res.json({ ...out, connected: true, ready: st.ready, detailsSubmitted: st.detailsSubmitted, requirementsDue: st.requirementsDue.length, disabledReason: st.disabledReason });
+}));
+
+// Start or continue Stripe's hosted onboarding (identity and bank account).
+app.post("/api/payouts/onboard", requireUser, rateLimit({ windowMs: 60000, max: 10 }), wrap(async (req, res) => {
+  if (payments.provider !== "stripe") throw new HttpError(400, "Stripe isn't turned on. In demo mode, add a demo bank account on your dashboard.");
+  let { stripe_account_id: acct } = db.prepare("SELECT stripe_account_id FROM users WHERE id = ?").get(req.user.id);
+  if (!acct) {
+    acct = await payments.createConnectedAccount({ email: req.user.email, userId: req.user.id });
+    db.prepare("UPDATE users SET stripe_account_id = ? WHERE id = ?").run(acct, req.user.id);
+  }
+  const base = siteBase(req);
+  const url = await payments.onboardingLink(acct, { returnUrl: `${base}/payouts/return`, refreshUrl: `${base}/payouts/return?expired=1` });
+  res.json({ url });
+}));
+
+app.post("/api/payouts/dashboard", requireUser, wrap(async (req, res) => {
+  const u = db.prepare("SELECT stripe_account_id FROM users WHERE id = ?").get(req.user.id);
+  if (payments.provider !== "stripe" || !u.stripe_account_id) throw new HttpError(400, "You haven't set up Stripe payouts yet.");
+  res.json({ url: await payments.dashboardLink(u.stripe_account_id) });
+}));
+
+// Stripe sends the creator back here after onboarding (or when a link expires).
+app.get("/payouts/return", (req, res) => res.redirect(req.query.expired ? "/#/payouts/expired" : "/#/payouts/done"));
 
 // ------------------------------------------------------------------ chatbot
 
@@ -627,6 +679,9 @@ function launchDueProjects() {
   }
   const ended = db.prepare("UPDATE projects SET status = 'ended' WHERE status = 'live' AND end_at <= ? RETURNING id").all(new Date().toISOString());
   for (const { id } of ended) db.prepare("UPDATE campaigns SET status = 'stopped' WHERE project_id = ?").run(id);
+  // Pay creators of ended campaigns (retries anything that failed or was waiting).
+  processPayouts().then((r) => { if (r.transferred || r.failed) console.log(`Payouts: ${r.transferred} sent, ${r.failed} failed, ${r.waiting} waiting on creator setup`); })
+    .catch((err) => console.error("Payout run failed:", err));
 }
 
 launchDueProjects();
@@ -636,5 +691,5 @@ startMarketing();
 app.listen(PORT, async () => {
   console.log(`Quikfund AI running at http://localhost:${PORT}`);
   const ai = await probeAI();
-  console.log(`Payments: ${payments.provider}${DEMO_MODE ? " (no real money moves)" : ""} | AI: ${ai.enabled ? ai.model : `offline, using rule-based fallbacks (${ai.lastError})`} | Marketing channels: ${channelMode()}`);
+  console.log(`Payments: ${payments.provider}${DEMO_MODE ? " (no real money moves)" : payments.testMode ? " TEST MODE" : " LIVE"} in ${payments.CURRENCY.toUpperCase()}, platform fee ${payments.PLATFORM_FEE_PERCENT}% | AI: ${ai.enabled ? ai.model : `offline, using rule-based fallbacks (${ai.lastError})`} | Marketing channels: ${channelMode()}`);
 });

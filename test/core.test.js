@@ -194,3 +194,12 @@ test("report: backers grouped by email and ranked by total, map limited to top 1
   assert.equal(r.daily.at(-1).cumulativeCents, r.summary.raisedCents);
   assert.equal(r.sizes.reduce((s, b) => s + b.count, 0), r.summary.pledges);
 });
+
+test("payout split: creator gets pledge minus Stripe fee and platform fee, never negative", async () => {
+  const { splitPledge } = await import("../src/payouts.js");
+  assert.deepEqual(splitPledge(10000, 320, 5), { platformFeeCents: 500, netCents: 9180 });
+  assert.deepEqual(splitPledge(2500, 103, 5), { platformFeeCents: 125, netCents: 2272 });
+  assert.deepEqual(splitPledge(100, 33, 5), { platformFeeCents: 5, netCents: 62 });
+  assert.equal(splitPledge(30, 31, 5).netCents, 0);
+  assert.deepEqual(splitPledge(10000, 0, 0), { platformFeeCents: 0, netCents: 10000 });
+});
