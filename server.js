@@ -465,15 +465,30 @@ app.get("/api/payouts/account", requireUser, wrap(async (req, res) => {
 // Start or continue Stripe's hosted onboarding (identity and bank account).
 app.post("/api/payouts/onboard", requireUser, rateLimit({ windowMs: 60000, max: 10 }), wrap(async (req, res) => {
   if (payments.provider !== "stripe") throw new HttpError(400, "Stripe isn't turned on. In demo mode, add a demo bank account on your dashboard.");
-  let { stripe_account_id: acct } = db.prepare("SELECT stripe_account_id FROM users WHERE id = ?").get(req.user.id);
-  if (!acct) {
-    acct = await payments.createConnectedAccount({ email: req.user.email, userId: req.user.id });
-    db.prepare("UPDATE users SET stripe_account_id = ? WHERE id = ?").run(acct, req.user.id);
+  if (onboarding.has(req.user.id)) throw new HttpError(409, "Already opening Stripe. Wait a moment and try again.");
+  onboarding.add(req.user.id);
+  try {
+    let { stripe_account_id: acct } = db.prepare("SELECT stripe_account_id FROM users WHERE id = ?").get(req.user.id);
+    if (!acct) {
+      acct = await payments.createConnectedAccount({ email: req.user.email, userId: req.user.id });
+      db.prepare("UPDATE users SET stripe_account_id = ? WHERE id = ?").run(acct, req.user.id);
+    }
+    const base = siteBase(req);
+    const url = await payments.onboardingLink(acct, { returnUrl: `${base}/payouts/return`, refreshUrl: `${base}/payouts/return?expired=1` });
+    res.json({ url });
+  } catch (err) {
+    if (!(err instanceof payments.PaymentError)) throw err;
+    console.error(`[payouts] Stripe onboarding failed for user ${req.user.id}: ${err.message}`);
+    const notPlatform = /connect|platform[- ]profile|responsibilit/i.test(err.message);
+    throw new HttpError(502, notPlatform
+      ? "Payout setup isn't available yet: the platform's Stripe Connect setup isn't finished. Please try again later."
+      : `Stripe couldn't start payout setup: ${err.message}`);
+  } finally {
+    onboarding.delete(req.user.id);
   }
-  const base = siteBase(req);
-  const url = await payments.onboardingLink(acct, { returnUrl: `${base}/payouts/return`, refreshUrl: `${base}/payouts/return?expired=1` });
-  res.json({ url });
 }));
+// Users with an onboarding request in flight (stops a double click creating two Stripe accounts).
+const onboarding = new Set();
 
 app.post("/api/payouts/dashboard", requireUser, wrap(async (req, res) => {
   const u = db.prepare("SELECT stripe_account_id FROM users WHERE id = ?").get(req.user.id);

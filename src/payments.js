@@ -98,7 +98,7 @@ export async function createConnectedAccount({ email, userId }) {
     "capabilities[transfers][requested]": "true",
     "business_profile[product_description]": "Crowdfunding project on Quikfund AI",
     "metadata[user_id]": String(userId),
-  }, { idempotencyKey: `qf_account_user_${userId}` });
+  });
   return acct.id;
 }
 
