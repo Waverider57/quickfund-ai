@@ -98,9 +98,6 @@ ${p.story}
 
 Budget line items:
 ${items}
-
-How the money will be spent:
-${p.budget_notes}
 </project>`;
 }
 
@@ -122,7 +119,7 @@ const REVIEW_SYSTEM = `You review crowdfunding projects for Quikfund AI before t
 
 Decide:
 - "reject" only for projects that break platform policy: illegal goods or services, weapons, drugs, adult content, gambling, investment or securities offerings (promising equity or financial returns), pyramid schemes, raising money for another person's expenses without their involvement, hate, harassment, or clear signs of fraud or impersonation.
-- "needs_changes" when there is any blocker: a budget that does not explain where most of the money goes, line items that do not add up to roughly the goal (within 15%), a goal wildly out of line with what is described, missing or placeholder text, photos that look unrelated to the project, or claims a supporter could not reasonably trust.
+- "needs_changes" when there is any blocker: budget line items too vague to show where most of the money goes, line items that do not add up to roughly the goal (within 15%), a goal wildly out of line with what is described, missing or placeholder text, photos that look unrelated to the project, or claims a supporter could not reasonably trust.
 - "approve" when a supporter could understand what they are funding, why, and how the money will be used. Minor polish suggestions do not block approval; list them as "tip".
 
 Write issue messages as specific, actionable instructions to the creator. Be fair: first-time creators with modest, honest projects should be approved.`;
@@ -155,9 +152,7 @@ export function ruleChecks(p) {
   if (items.length === 0) issues.push({ field: "budget", severity: "blocker", message: "Add budget line items showing how the money will be spent." });
   else if (p.goal_cents && Math.abs(total - p.goal_cents) / p.goal_cents > 0.15) {
     issues.push({ field: "budget", severity: "blocker", message: `Budget items total ${money(total)} but the goal is ${money(p.goal_cents)}. They should be within 15% of each other.` });
-  }
-  if (words(p.budget_notes) < 15) issues.push({ field: "budget", severity: "blocker", message: "Explain in at least 15 words how the money will be spent." });
-  return issues;
+  }  return issues;
 }
 
 export async function reviewProject(p, photoPaths) {
@@ -206,7 +201,7 @@ export async function reviewProject(p, photoPaths) {
 const CHAT_SYSTEM = `You are Quikfund AI's help assistant. You help two kinds of people: creators (people raising money) and supporters (people backing projects). Be warm, brief, and practical. Use short paragraphs or bullet lists; no headings.
 
 How Quikfund AI works:
-- Creators sign up, create a project with a title, category, description, story, a budget (line items plus an explanation of how the money will be spent), a funding goal, a campaign length of 30-60 days, and a launch date.
+- Creators sign up, create a project with a title, category, description, story, a budget (line items showing how the money will be spent), a funding goal, a campaign length of 30-60 days, and a launch date.
 - Media: exactly one optional video and up to five photos per project. At least one photo is required.
 ${payments.provider === "stripe"
   ? `- Before submitting a project, the creator sets up payouts with Stripe (Dashboard -> Payouts -> "Set up payouts with Stripe"). Stripe verifies their identity and Canadian bank account; it takes about 5 minutes. Quikfund AI never sees their bank details.

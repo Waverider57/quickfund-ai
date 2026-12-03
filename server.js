@@ -90,7 +90,7 @@ function publicView(p, { owner = false } = {}) {
   const creator = db.prepare("SELECT name FROM users WHERE id = ?").get(p.creator_id);
   const view = {
     id: p.id, title: p.title, category: p.category, description: p.description, story: p.story,
-    budgetItems: p.budget_items, budgetNotes: p.budget_notes,
+    budgetItems: p.budget_items,
     status: p.status, creatorName: creator?.name, isOwner: owner,
     video: mediaUrl(p.video_path), photos: p.photos.map(mediaUrl),
     launchDate: p.launch_date, startAt: p.start_at, endAt: p.end_at, durationDays: p.duration_days,
@@ -178,7 +178,7 @@ const EDITABLE = ["draft", "needs_changes", "scheduled"];
 function applyFields(body) {
   const out = {};
   const str = (k, max) => { if (body[k] !== undefined) out[k] = String(body[k]).slice(0, max); };
-  str("title", 120); str("category", 40); str("description", 2000); str("story", 20000); str("budget_notes", 5000);
+  str("title", 120); str("category", 40); str("description", 2000); str("story", 20000);
   if (body.goal !== undefined) {
     const c = dollarsToCents(body.goal);
     if (!Number.isFinite(c) || c < 0 || c > 1e10) throw new HttpError(400, "Goal must be a positive amount.");
@@ -478,11 +478,9 @@ app.post("/api/payouts/onboard", requireUser, rateLimit({ windowMs: 60000, max: 
     res.json({ url });
   } catch (err) {
     if (!(err instanceof payments.PaymentError)) throw err;
+    // Stripe's message can be long and include account details, so it goes to the log only.
     console.error(`[payouts] Stripe onboarding failed for user ${req.user.id}: ${err.message}`);
-    const notPlatform = /connect|platform[- ]profile|responsibilit/i.test(err.message);
-    throw new HttpError(502, notPlatform
-      ? "Payout setup isn't available yet: the platform's Stripe Connect setup isn't finished. Please try again later."
-      : `Stripe couldn't start payout setup: ${err.message}`);
+    throw new HttpError(502, "Stripe couldn't start payout setup right now. Please try again in a few minutes, or contact support if it keeps happening.");
   } finally {
     onboarding.delete(req.user.id);
   }
@@ -493,7 +491,13 @@ const onboarding = new Set();
 app.post("/api/payouts/dashboard", requireUser, wrap(async (req, res) => {
   const u = db.prepare("SELECT stripe_account_id FROM users WHERE id = ?").get(req.user.id);
   if (payments.provider !== "stripe" || !u.stripe_account_id) throw new HttpError(400, "You haven't set up Stripe payouts yet.");
-  res.json({ url: await payments.dashboardLink(u.stripe_account_id) });
+  try {
+    res.json({ url: await payments.dashboardLink(u.stripe_account_id) });
+  } catch (err) {
+    if (!(err instanceof payments.PaymentError)) throw err;
+    console.error(`[payouts] Stripe dashboard link failed for user ${req.user.id}: ${err.message}`);
+    throw new HttpError(502, "Couldn't open your Stripe dashboard right now. Please try again in a few minutes.");
+  }
 }));
 
 // Stripe sends the creator back here after onboarding (or when a link expires).

@@ -117,7 +117,6 @@ async function pageProject(id) {
         <section class="card"><h2>Story</h2><div style="white-space:pre-wrap">${esc(p.story)}</div></section>
         <section class="card">
           <h2>Budget: how the money will be spent</h2>
-          <p style="white-space:pre-wrap">${esc(p.budgetNotes)}</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Item</th><th class="num">Amount</th><th class="num">Share</th></tr></thead>
             <tbody>${p.budgetItems.map((b) => `<tr><td>${esc(b.item)}</td><td class="num">${money(b.amount * 100)}</td><td class="num">${pct(b.amount, budgetTotal)}%</td></tr>`).join("")}</tbody>
@@ -421,7 +420,6 @@ async function pageEdit(id) {
         <div class="field"><label>Budget line items <span class="hint">Should add up to within 15% of your goal.</span></label>
           <div id="budget-rows">${items.map(budgetRow).join("")}</div>
           <div class="row"><button type="button" class="btn small" id="add-item">+ Add item</button><span class="spacer"></span><span class="small" id="budget-total"></span></div></div>
-        <div class="field"><label for="budget_notes">How the money will be spent</label><textarea id="budget_notes" rows="4">${esc(p.budgetNotes)}</textarea></div>
       </section>
 
       <section class="card">
@@ -446,7 +444,7 @@ async function pageEdit(id) {
   const form = $("#edit-form");
   const collect = () => ({
     title: $("#title").value, category: $("#category").value, description: $("#description").value, story: $("#story").value,
-    goal: $("#goal").value || 0, budget_notes: $("#budget_notes").value,
+    goal: $("#goal").value || 0,
     budget_items: [...document.querySelectorAll(".budget-row")].map((r) => ({ item: r.querySelector(".bi").value, amount: r.querySelector(".ba").value })),
     duration_days: Number($("#duration").value), launch_date: $("#launch").value || null,
     bank_account_id: $("#bank-select")?.value || null,

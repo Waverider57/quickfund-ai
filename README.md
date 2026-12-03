@@ -27,7 +27,7 @@ A banner at the top of every page shows which features are running in demo or si
 | Requirement | Where |
 |---|---|
 | 1 video + up to 5 photos | `POST /api/projects/:id/media` in [server.js](server.js). Photos: JPG/PNG/WEBP/GIF, max 10 MB. Video: MP4/WEBM/MOV, max 200 MB. At least one photo is required to launch. |
-| Description, story, budget + spending explanation, goal | Project editor (`#/edit/:id`). Budget line items must add up to within 15% of the goal. |
+| Description, story, budget line items, goal | Project editor (`#/edit/:id`). Budget line items must add up to within 15% of the goal. |
 | 30–60 day campaigns, launch date | Validated on save. Approved projects go live automatically on the launch date (scheduler in [server.js](server.js)). |
 | AI review before going live | [src/ai.js](src/ai.js) `reviewProject`: deterministic checks plus a Claude review of the text and photos. The result is approve, needs changes or reject, with field-level fixes. Editing an approved project sends it back for review. |
 | Delete project → backers refunded | `DELETE /api/projects/:id` refunds every pledge to its original card first. If any refund fails, the project is **not** deleted, so no backer is left without a refund. |
