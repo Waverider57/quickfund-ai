@@ -1,4 +1,4 @@
-# Quickfund AI
+# Quikfund AI
 
 A crowdfunding platform with AI project review, an AI help chatbot, and auto-scaling AI marketing agents.
 
@@ -18,7 +18,7 @@ You don't need to configure anything for a local demo. Copy `.env.example` to `.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Claude reviews projects (including photos), answers chat, researches keywords, writes ad copy | Rule-based review, FAQ chatbot, template copy |
 | `STRIPE_SECRET_KEY` + `STRIPE_PUBLISHABLE_KEY` | Real credit/debit card payments and refunds through Stripe (3-D Secure supported) | Demo payments: card format is checked, no money moves |
-| `ADMIN_EMAILS` | The **Platform marketing** page, where admins market Quickfund AI itself | No one can run platform campaigns |
+| `ADMIN_EMAILS` | The **Platform marketing** page, where admins market Quikfund AI itself | No one can run platform campaigns |
 
 A banner at the top of every page shows which features are running in demo or simulation mode.
 

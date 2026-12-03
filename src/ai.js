@@ -117,7 +117,7 @@ const ReviewSchema = z.object({
   strengths: z.array(z.string()),
 });
 
-const REVIEW_SYSTEM = `You review crowdfunding projects for Quickfund AI before they go live. Supporters will give real money based on this page, so your job is to protect them while helping honest creators succeed.
+const REVIEW_SYSTEM = `You review crowdfunding projects for Quikfund AI before they go live. Supporters will give real money based on this page, so your job is to protect them while helping honest creators succeed.
 
 Decide:
 - "reject" only for projects that break platform policy: illegal goods or services, weapons, drugs, adult content, gambling, investment or securities offerings (promising equity or financial returns), pyramid schemes, raising money for another person's expenses without their involvement, hate, harassment, or clear signs of fraud or impersonation.
@@ -202,9 +202,9 @@ export async function reviewProject(p, photoPaths) {
 
 // ---------------------------------------------------------------- Chatbot
 
-const CHAT_SYSTEM = `You are Quickfund AI's help assistant. You help two kinds of people: creators (people raising money) and supporters (people backing projects). Be warm, brief, and practical. Use short paragraphs or bullet lists; no headings.
+const CHAT_SYSTEM = `You are Quikfund AI's help assistant. You help two kinds of people: creators (people raising money) and supporters (people backing projects). Be warm, brief, and practical. Use short paragraphs or bullet lists; no headings.
 
-How Quickfund AI works:
+How Quikfund AI works:
 - Creators sign up, create a project with a title, category, description, story, a budget (line items plus an explanation of how the money will be spent), a funding goal, a campaign length of 30-60 days, and a launch date.
 - Media: exactly one optional video and up to five photos per project. At least one photo is required.
 - Before a project can launch, the creator must add and verify a payout bank account: choose the bank, enter routing and account numbers, then confirm two small test deposits (under $1 each). Three wrong attempts locks that bank record and it must be added again.
@@ -215,7 +215,7 @@ How Quickfund AI works:
 - A creator can delete a project at any time before payout; every backer is then refunded in full to their original card. Refunds usually show within 5-10 business days.
 - Creators can start AI marketing agents that research high-intent keywords, write hundreds of ad and post variations, run campaigns on social media, email, Google Ads, YouTube Ads, TikTok Ads and Bing Ads, optimise bids automatically, and move budget toward the channels that perform best. More agents are added automatically when the workload grows.
 
-If you do not know something (for example, a specific project's private details or a payout date), say so and suggest the creator dashboard or contacting support@quickfund.ai. Never ask for full card numbers, bank account numbers or passwords.`;
+If you do not know something (for example, a specific project's private details or a payout date), say so and suggest the creator dashboard or contacting support@quikfundai.ca. Never ask for full card numbers, bank account numbers or passwords.`;
 
 export async function chat(history, context) {
   const messages = history.slice(-20).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content).slice(0, 4000) }));
@@ -312,13 +312,13 @@ export async function adCreatives(p, channel, projectUrl) {
     ];
     if (channel === "social") base.push({ kind: "social_post", content: `We're raising funds for ${p.title}! Every contribution helps. Back us here: ${projectUrl} #crowdfunding` });
     if (channel === "email") base.push({ kind: "email", content: `Subject: Help us launch ${p.title}\n\n${p.description}\n\nBack the project: ${projectUrl}` });
-    if (channel === "youtube_ads" || channel === "tiktok_ads") base.push({ kind: "video_script", content: `Hook: What if ${p.title.toLowerCase()} existed? ... Show the project ... CTA: Back it on Quickfund AI.` });
+    if (channel === "youtube_ads" || channel === "tiktok_ads") base.push({ kind: "video_script", content: `Hook: What if ${p.title.toLowerCase()} existed? ... Show the project ... CTA: Back it on Quikfund AI.` });
     return { variations: base, source: "rules" };
   }
 }
 
 // ---------------------------------------------------------------- Platform marketing
-// Marketing Quickfund AI itself to creators and backers.
+// Marketing Quikfund AI itself to creators and backers.
 
 export async function platformKeywordSeeds(audience) {
   try {

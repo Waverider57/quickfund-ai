@@ -1,6 +1,6 @@
-# Quickfund AI marketing kit
+# Quikfund AI marketing kit
 
-These files come from the AI marketing agents running the two platform campaigns, which market Quickfund AI itself. They're exported from **Platform marketing → Export**.
+These files come from the AI marketing agents running the two platform campaigns, which market Quikfund AI itself. They're exported from **Platform marketing → Export**.
 
 | File | Contents |
 |---|---|

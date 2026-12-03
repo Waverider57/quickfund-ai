@@ -207,7 +207,7 @@ function campaignUrl(campaign) {
 }
 
 function campaignName(campaign) {
-  if (isPlatform(campaign)) return `Quickfund AI → ${campaign.audience}`;
+  if (isPlatform(campaign)) return `Quikfund AI → ${campaign.audience}`;
   const p = db.prepare("SELECT title FROM projects WHERE id = ?").get(campaign.project_id);
   return p?.title?.slice(0, 40) || `Project #${campaign.project_id}`;
 }

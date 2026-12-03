@@ -94,7 +94,7 @@ export function publicBankAccount(a, { demo }) {
     attemptsLeft: MAX_ATTEMPTS - a.attempts,
     // Simulated bank statement - only in demo mode, only while pending.
     demoStatement: demo && a.status === "pending"
-      ? [`QUICKFUND AI VERIFY  +$${(a.deposit_1_cents / 100).toFixed(2)}`, `QUICKFUND AI VERIFY  +$${(a.deposit_2_cents / 100).toFixed(2)}`]
+      ? [`QUIKFUND AI VERIFY  +$${(a.deposit_1_cents / 100).toFixed(2)}`, `QUIKFUND AI VERIFY  +$${(a.deposit_2_cents / 100).toFixed(2)}`]
       : undefined,
   };
 }

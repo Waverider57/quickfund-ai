@@ -564,7 +564,7 @@ app.get("/api/projects/:id/campaign/export/:type", requireUser, (req, res) => {
   sendCampaignExport(res, c, req.params.type, `project-${p.id}`);
 });
 
-// ---- platform campaigns (admins market Quickfund AI to creators and backers)
+// ---- platform campaigns (admins market Quikfund AI to creators and backers)
 
 function platformAudience(req) {
   const a = req.params.audience;
@@ -634,7 +634,7 @@ setInterval(launchDueProjects, 60_000);
 startMarketing();
 
 app.listen(PORT, async () => {
-  console.log(`Quickfund AI running at http://localhost:${PORT}`);
+  console.log(`Quikfund AI running at http://localhost:${PORT}`);
   const ai = await probeAI();
   console.log(`Payments: ${payments.provider}${DEMO_MODE ? " (no real money moves)" : ""} | AI: ${ai.enabled ? ai.model : `offline, using rule-based fallbacks (${ai.lastError})`} | Marketing channels: ${channelMode()}`);
 });

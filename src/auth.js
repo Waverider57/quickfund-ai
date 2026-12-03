@@ -41,7 +41,7 @@ export function sessionCookie(token, maxAgeDays = SESSION_DAYS) {
   return `qf_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeDays * 86400}${secure}`;
 }
 
-// Platform admins (can run marketing for Quickfund AI itself). There's no email
+// Platform admins (can run marketing for Quikfund AI itself). There's no email
 // verification, so create the admin account before adding its email here.
 const ADMIN_EMAILS = new Set((process.env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean));
 

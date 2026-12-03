@@ -1,4 +1,4 @@
-// Quickfund AI single-page front end (no build step).
+// Quikfund AI single-page front end (no build step).
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $("#app");
 let config = null;
@@ -501,7 +501,7 @@ function budgetRow(b) {
 function reviewBlock(p) {
   const r = p.review;
   if (!r) return `<p class="notice" style="margin-top:1rem">When you're ready, submit for AI review. The AI checks your story, budget, goal and photos and either approves the project or tells you exactly what to change.</p>`;
-  const label = { approve: "Approved", needs_changes: "Changes needed", reject: "Not allowed on Quickfund AI" }[r.decision];
+  const label = { approve: "Approved", needs_changes: "Changes needed", reject: "Not allowed on Quikfund AI" }[r.decision];
   return `
     <section class="card" style="margin-top:1rem">
       <div class="row"><h2 style="margin:0">AI review</h2><span class="pill ${r.decision}">${label}</span><span class="muted small">Score ${Math.round(r.score)}/100 · ${fmtDate(p.reviewedAt)}</span></div>
@@ -820,10 +820,10 @@ const PLATFORM_AUDIENCES = {
 
 async function pageAdmin(tab = "creators") {
   if (!config.user) return requireLogin();
-  if (!config.user.isAdmin) { app.innerHTML = `<div class="card"><h1>Admins only</h1><p>Platform marketing is available to Quickfund AI admins.</p></div>`; return; }
+  if (!config.user.isAdmin) { app.innerHTML = `<div class="card"><h1>Admins only</h1><p>Platform marketing is available to Quikfund AI admins.</p></div>`; return; }
   if (!PLATFORM_AUDIENCES[tab] && tab !== "agents") tab = "creators";
   app.innerHTML = `
-    <div class="row"><h1 style="margin:0">Market Quickfund AI</h1></div>
+    <div class="row"><h1 style="margin:0">Market Quikfund AI</h1></div>
     <p class="muted">These campaigns advertise the platform itself. They share the same AI agent pool as creators' project campaigns, so agents scale out across both.</p>
     <nav class="tabs">${[...Object.entries(PLATFORM_AUDIENCES).map(([k, a]) => [k, `${a.label} campaign`]), ["agents", "Agents"]].map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "active" : ""}">${l}</button>`).join("")}</nav>
     <div id="tab"></div>`;
@@ -841,7 +841,7 @@ async function platformCampaignTab(el, audience) {
   if (c) return renderCampaign(el, c, { base, unit: a.unit, units: a.units, valueLabel: "estimated value", reload: () => platformCampaignTab(el, audience) });
   el.innerHTML = `
     <form class="card stack" id="camp-form" style="max-width:640px">
-      <h2>Market Quickfund AI to ${a.label.toLowerCase()}</h2>
+      <h2>Market Quikfund AI to ${a.label.toLowerCase()}</h2>
       <p class="muted">${a.blurb} Agents research keywords, write ad and post variations, optimize bids and move budget to the channels that work best.</p>
       <p class="notice warn small">Ad channels run in <strong>simulation mode</strong> until ad accounts are connected: no ad money is spent. Use the CSV exports to load the keywords and copy into your real ad accounts.</p>
       <fieldset class="field" style="border:0;padding:0"><legend style="font-weight:600;margin-bottom:.4rem">Channels</legend>
@@ -925,7 +925,7 @@ function initChat() {
   const setOpen = (open) => {
     panel.classList.toggle("open", open); toggle.setAttribute("aria-expanded", open);
     if (open) {
-      if (!chatHistory.length) chatAppend("assistant", "Hi! I'm the Quickfund AI assistant. I can help you create a project, understand the AI review, verify your bank, back a project, or get refunds. What can I help with?");
+      if (!chatHistory.length) chatAppend("assistant", "Hi! I'm the Quikfund AI assistant. I can help you create a project, understand the AI review, verify your bank, back a project, or get refunds. What can I help with?");
       $("#chat-input").focus();
     }
   };
