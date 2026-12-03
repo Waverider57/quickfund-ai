@@ -123,7 +123,7 @@ export async function onboardingLink(accountId, { returnUrl, refreshUrl }) {
     account: accountId,
     use_case: {
       type: "account_onboarding",
-      account_onboarding: { configurations: ["recipient"], return_url: returnUrl, refresh_url: refreshUrl },
+      account_onboarding: { return_url: returnUrl, refresh_url: refreshUrl },
     },
   });
   return link.url;
