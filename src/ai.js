@@ -141,7 +141,7 @@ export function ruleChecks(p) {
   const words = (s) => (s || "").trim().split(/\s+/).filter(Boolean).length;
   if (!p.title || p.title.trim().length < 5) issues.push({ field: "title", severity: "blocker", message: "Add a title of at least 5 characters." });
   if (words(p.description) < 20) issues.push({ field: "description", severity: "blocker", message: "The description should be at least 20 words." });
-  if (words(p.story) < 80) issues.push({ field: "story", severity: "blocker", message: "Tell your story in at least 80 words: who you are, what you are making and why it matters." });
+  if (words(p.story) < 20) issues.push({ field: "story", severity: "blocker", message: "Tell your story in at least 20 words: who you are, what you are making and why it matters." });
   if (!p.goal_cents || p.goal_cents < 10000) issues.push({ field: "goal", severity: "blocker", message: "Set a funding goal of at least $100." });
   if (!(p.duration_days >= 30 && p.duration_days <= 60)) issues.push({ field: "duration", severity: "blocker", message: "Campaign length must be 30 to 60 days." });
   if (!p.launch_date) issues.push({ field: "duration", severity: "blocker", message: "Choose a launch date." });

@@ -387,7 +387,7 @@ async function pageEdit(id) {
   const categories = ["Technology", "Design", "Film & Video", "Music", "Games", "Food", "Art", "Publishing", "Community", "Education", "Health", "Environment", "Other"];
 
   app.innerHTML = `
-    <div class="row"><h1 style="margin:0">${p.title ? esc(p.title) : "New project"}</h1><span class="pill ${p.status}">${esc(p.status.replace("_", " "))}</span>
+    <div class="row"><h1 style="margin:0">${p.title ? esc(p.title) : "New project"}</h1><span class="pill ${p.status}" id="status-pill">${esc(p.status.replace("_", " "))}</span>
       <span class="spacer"></span><a class="btn small" href="#/project/${p.id}">Preview</a></div>
     ${reviewBlock(p)}
     <form id="edit-form" class="stack" style="margin-top:1rem">
@@ -396,22 +396,10 @@ async function pageEdit(id) {
         <div class="field"><label for="title">Project title</label><input id="title" maxlength="120" value="${esc(p.title)}" required></div>
         <div class="field"><label for="category">Category</label><select id="category">${categories.map((c) => `<option ${c === p.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
         <div class="field"><label for="description">Project description <span class="hint">A short summary shown on cards and at the top of your page (20+ words).</span></label><textarea id="description" maxlength="2000" rows="3">${esc(p.description)}</textarea></div>
-        <div class="field"><label for="story">Your story <span class="hint">Who you are, what you're making, why it matters, and what happens next (80+ words).</span></label><textarea id="story" rows="10">${esc(p.story)}</textarea></div>
+        <div class="field"><label for="story">Your story <span class="hint">Who you are, what you're making, why it matters, and what happens next (20+ words).</span></label><textarea id="story" rows="10">${esc(p.story)}</textarea></div>
       </section>
 
-      <section class="card">
-        <h2>Photos & video</h2>
-        <p class="muted small">Up to 5 photos (JPG, PNG, WEBP, max 10 MB each) and 1 video (MP4, WEBM or MOV, max 200 MB).</p>
-        <div class="media-grid" id="media-grid">
-          ${p.video ? `<div class="tile"><video src="${esc(p.video)}" muted style="width:100%;height:100%;object-fit:cover"></video><button type="button" class="btn small danger" data-del-video>✕</button></div>` : ""}
-          ${p.photos.map((src, i) => `<div class="tile" style="background-image:url('${esc(src)}')"><button type="button" class="btn small danger" data-del-photo="${i}" aria-label="Remove photo ${i + 1}">✕</button></div>`).join("")}
-        </div>
-        <div class="row" style="margin-top:.8rem">
-          <label class="btn small" ${p.photos.length >= 5 ? 'aria-disabled="true" style="opacity:.5;pointer-events:none"' : ""}>Add photos (${p.photos.length}/5)<input type="file" id="photo-input" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden></label>
-          <label class="btn small">${p.video ? "Replace video" : "Add video"}<input type="file" id="video-input" accept="video/mp4,video/webm,video/quicktime" hidden></label>
-          <span id="upload-status" class="small muted"></span>
-        </div>
-      </section>
+      <section class="card" id="media-card">${mediaCard(p)}</section>
 
       <section class="card">
         <h2>Funding & budget</h2>
@@ -437,7 +425,7 @@ async function pageEdit(id) {
 
       <div class="row"><button class="btn" id="save-btn">Save draft</button><span class="spacer"></span>
         <button type="button" class="btn primary" id="submit-btn" ${p.status === "scheduled" ? "disabled" : ""}>Submit for AI review</button></div>
-      ${p.status === "scheduled" ? `<p class="small muted" style="text-align:right">Approved. Saving any change sends the project back for review.</p>` : ""}
+      ${p.status === "scheduled" ? `<p class="small muted" style="text-align:right" id="approved-note">Approved. Saving any change sends the project back for review.</p>` : ""}
     </form>`;
 
   if (stripeMode) renderPayoutSetup($("#payout-setup"), { compact: true });
@@ -475,27 +463,57 @@ async function pageEdit(id) {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }));
 
-  const uploadFiles = async (field, files) => {
+  // After a media change, redraw only the media card (not the whole form), so
+  // the field being typed in keeps focus and nothing typed meanwhile is lost.
+  const showMedia = (fresh) => {
+    $("#media-card").innerHTML = mediaCard(fresh);
+    if (fresh.status !== p.status) {
+      p.status = fresh.status;
+      const pill = $("#status-pill");
+      pill.className = `pill ${fresh.status}`;
+      pill.textContent = fresh.status.replace("_", " ");
+      $("#submit-btn").disabled = fresh.status === "scheduled";
+      $("#approved-note")?.remove();
+    }
+  };
+  const mediaCardEl = $("#media-card");
+  mediaCardEl.addEventListener("change", async (e) => {
+    const field = e.target.id === "photo-input" ? "photos" : e.target.id === "video-input" ? "video" : null;
+    if (!field || !e.target.files.length) return;
     const fd = new FormData();
-    for (const f of files) fd.append(field, f);
+    for (const f of e.target.files) fd.append(field, f);
     $("#upload-status").textContent = "Uploading…";
     try {
       await save();
-      await api(`/api/projects/${p.id}/media`, { method: "POST", body: fd });
-      pageEdit(id);
-    } catch (err) { toast(err.message, 5000); $("#upload-status").textContent = ""; }
-  };
-  $("#photo-input").addEventListener("change", (e) => uploadFiles("photos", e.target.files));
-  $("#video-input").addEventListener("change", (e) => uploadFiles("video", e.target.files));
-  $("#media-grid").addEventListener("click", async (e) => {
+      showMedia(await api(`/api/projects/${p.id}/media`, { method: "POST", body: fd }));
+    } catch (err) { toast(err.message, 5000); $("#upload-status").textContent = ""; e.target.value = ""; }
+  });
+  mediaCardEl.addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b) return;
     try {
       await save();
-      if (b.dataset.delVideo !== undefined) await api(`/api/projects/${p.id}/video`, { method: "DELETE" });
-      else await api(`/api/projects/${p.id}/photos/${b.dataset.delPhoto}`, { method: "DELETE" });
-      pageEdit(id);
+      showMedia(b.dataset.delVideo !== undefined
+        ? await api(`/api/projects/${p.id}/video`, { method: "DELETE" })
+        : await api(`/api/projects/${p.id}/photos/${b.dataset.delPhoto}`, { method: "DELETE" }));
     } catch (err) { toast(err.message); }
   });
+}
+
+// The editor's "Photos & video" card. Re-rendered on its own after an upload or
+// delete, so the rest of the form (and whatever field has focus) is left alone.
+function mediaCard(p) {
+  return `
+        <h2>Photos & video</h2>
+        <p class="muted small">Up to 5 photos (JPG, PNG, WEBP, max 10 MB each) and 1 video (MP4, WEBM or MOV, max 200 MB).</p>
+        <div class="media-grid" id="media-grid">
+          ${p.video ? `<div class="tile"><video src="${esc(p.video)}" muted style="width:100%;height:100%;object-fit:cover"></video><button type="button" class="btn small danger" data-del-video aria-label="Remove video">✕</button></div>` : ""}
+          ${p.photos.map((src, i) => `<div class="tile" style="background-image:url('${esc(src)}')"><button type="button" class="btn small danger" data-del-photo="${i}" aria-label="Remove photo ${i + 1}">✕</button></div>`).join("")}
+        </div>
+        <div class="row" style="margin-top:.8rem">
+          <label class="btn small" ${p.photos.length >= 5 ? 'aria-disabled="true" style="opacity:.5;pointer-events:none"' : ""}>Add photos (${p.photos.length}/5)<input type="file" id="photo-input" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden></label>
+          <label class="btn small">${p.video ? "Replace video" : "Add video"}<input type="file" id="video-input" accept="video/mp4,video/webm,video/quicktime" hidden></label>
+          <span id="upload-status" class="small muted"></span>
+        </div>`;
 }
 
 function budgetRow(b) {
