@@ -177,6 +177,10 @@ if (!db.prepare("PRAGMA table_info(campaigns)").all().some((c) => c.name === "ki
     COMMIT;
     PRAGMA foreign_keys = ON;`);
 }
+// Migration: backer location (country code + state/province) for creator reports.
+const pledgeCols = db.prepare("PRAGMA table_info(pledges)").all().map((c) => c.name);
+if (!pledgeCols.includes("backer_country")) db.exec("ALTER TABLE pledges ADD COLUMN backer_country TEXT");
+if (!pledgeCols.includes("backer_region")) db.exec("ALTER TABLE pledges ADD COLUMN backer_region TEXT");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS campaigns_platform_audience ON campaigns(audience) WHERE kind = 'platform'");
 
 export const json = {

@@ -36,7 +36,16 @@ A banner at the top of every page shows which features are running in demo or si
 | Creator selects a bank, system verifies it | [src/banks.js](src/banks.js): ABA routing checksum → routing number matches the chosen bank → two micro-deposits the creator must confirm (3 attempts). Projects can't be submitted without a verified bank. |
 | AI chatbot for creators and supporters | Floating chat on every page; it knows which project page you're viewing. |
 | Projected goal that rises over time | [src/goal.js](src/goal.js): supporters see a goal that starts at 35% of the real goal and rises toward 100% by the end date. It always stays at least 25% above the amount raised. Creators see the real goal on their dashboard. |
+| Creator reports | Project → Manage → **Reports**, built in [src/reports.js](src/reports.js): totals, average and median pledge, funding per day, pledge sizes, top countries and states, every backer ranked by total given (with state/province and country, CSV export), and a map of where the top 100 backers are. |
 | AI marketing agents | [src/marketing/](src/marketing/), see below. |
+
+## Reports
+
+The pledge form asks every backer for their country, and for a state or province in the US, Canada and Australia (free text elsewhere, optional). Only the creator sees it, in reports. It's never shown on the project page.
+
+- **Backers by amount:** one row per backer (same email = same person), largest total first. Backers who hid their name publicly are marked "anonymous", but the creator still sees the name, as on other platforms.
+- **Map:** the top 100 backers, one circle per state/province (or country when no state was given), sized by amount. Markers sit at the region's centre, not an address. Region centres are in [src/geo.js](src/geo.js). The map uses Leaflet (served from `node_modules`) with OpenStreetMap tiles.
+- Refunded pledges are left out. Pledges made before locations were collected show as "Not given".
 
 ## Marketing agents
 

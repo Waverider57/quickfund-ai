@@ -141,3 +141,56 @@ test("when a capped channel wins every draw, the rest of the budget still follow
   assert.ok(alloc.google > 0.6, JSON.stringify(alloc));
   assert.ok(alloc.bing < 0.1 && alloc.youtube < 0.1, JSON.stringify(alloc));
 });
+
+test("backer location: country required, state must match the country's list", async () => {
+  const { normalizeLocation, describeLocation } = await import("../src/geo.js");
+  assert.deepEqual(normalizeLocation("us", "ca"), { country: "US", region: "CA" });
+  assert.deepEqual(normalizeLocation("CA", "on"), { country: "CA", region: "ON" });
+  assert.match(normalizeLocation("", "CA").error, /country/);
+  assert.match(normalizeLocation("US", "ZZ").error, /state/);
+  assert.match(normalizeLocation("CA", "").error, /province/);
+  assert.deepEqual(normalizeLocation("FR", " Bretagne "), { country: "FR", region: "Bretagne" });
+  assert.deepEqual(normalizeLocation("FR", ""), { country: "FR", region: null });
+  const tx = describeLocation("US", "TX");
+  assert.equal(tx.regionName, "Texas"); assert.equal(tx.countryName, "United States"); assert.ok(tx.precise);
+  assert.equal(describeLocation(null, null).lat, null);
+});
+
+test("report: backers grouped by email and ranked by total, map limited to top 100", async () => {
+  const { buildReport } = await import("../src/reports.js");
+  const row = (email, cents, country, region, day, extra = {}) => ({
+    backer_name: email.split("@")[0], backer_email: email, amount_cents: cents, is_creator: 0, anonymous: 0,
+    status: "succeeded", created_at: `2026-11-${day} 10:00:00`, backer_country: country, backer_region: region, ...extra,
+  });
+  const pledges = [
+    row("ann@x.com", 5000, "US", "CA", "02"),
+    row("bob@x.com", 20000, "CA", "ON", "02"),
+    row("ANN@x.com", 30000, "US", "CA", "04"),          // same backer, different case
+    row("cy@x.com", 1000, null, null, "03"),            // no location (old pledge)
+    row("dee@x.com", 99999, "US", "TX", "03", { status: "refunded" }),
+  ];
+  for (let i = 0; i < 120; i++) pledges.push(row(`f${i}@x.com`, 100 + i, "GB", null, "05"));
+  const r = buildReport(pledges, { startAt: "2026-11-01 00:00:00", endAt: "2026-12-01 00:00:00", now: new Date("2026-11-06T12:00:00Z") });
+
+  assert.equal(r.backers[0].email, "ann@x.com");
+  assert.equal(r.backers[0].totalCents, 35000);
+  assert.equal(r.backers[0].pledges, 2);
+  assert.equal(r.backers[0].regionName, "California");
+  assert.equal(r.backers[1].name, "bob");
+  for (let i = 1; i < r.backers.length; i++) assert.ok(r.backers[i - 1].totalCents >= r.backers[i].totalCents);
+  assert.equal(r.summary.backers, 123);
+  assert.equal(r.summary.refundedCount, 1);
+  assert.ok(!r.backers.some((b) => b.email === "dee@x.com"), "refunded pledges are excluded");
+  assert.equal(r.summary.unknownLocation, 1);
+
+  assert.equal(r.map.topN, 100);
+  const mapped = r.map.markers.reduce((s, m) => s + m.backers.length, 0);
+  assert.equal(mapped, r.map.mapped);
+  assert.ok(mapped <= 100);
+  assert.ok(r.map.markers.every((m) => m.backers.every((b) => b.rank <= 100)));
+
+  assert.equal(r.daily[0].date, "2026-11-01");
+  assert.equal(r.daily.at(-1).date, "2026-11-06");
+  assert.equal(r.daily.at(-1).cumulativeCents, r.summary.raisedCents);
+  assert.equal(r.sizes.reduce((s, b) => s + b.count, 0), r.summary.pledges);
+});

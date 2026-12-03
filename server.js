@@ -12,6 +12,8 @@ import { aiStatus, probeAI, reviewProject, chat } from "./src/ai.js";
 import { pool, startMarketing } from "./src/marketing/agents.js";
 import { CHANNELS, channelMode } from "./src/marketing/channels.js";
 import { AUDIENCES } from "./src/marketing/platform.js";
+import { COUNTRY_OPTIONS, REGION_OPTIONS, normalizeLocation } from "./src/geo.js";
+import { buildReport } from "./src/reports.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || "uploads");
@@ -27,6 +29,8 @@ app.use(express.json({ limit: "1mb" }));
 app.use(loadUser);
 app.use("/uploads", express.static(UPLOAD_DIR, { fallthrough: false }));
 app.use(express.static(path.resolve("public")));
+// Map library for creator reports, served locally (no third-party script host).
+app.use("/vendor/leaflet", express.static(path.resolve("node_modules/leaflet/dist"), { fallthrough: false }));
 
 // ------------------------------------------------------------------ helpers
 
@@ -338,7 +342,9 @@ function validatePledge(req, p) {
   const name = String(req.body?.name || req.user?.name || "").trim().slice(0, 80);
   const email = String(req.body?.email || req.user?.email || "").trim().toLowerCase();
   if (!name || !/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "Enter your name and a valid email for the receipt.");
-  return { amount, name, email };
+  const loc = normalizeLocation(req.body?.country, req.body?.region);
+  if (loc.error) throw new HttpError(400, loc.error);
+  return { amount, name, email, country: loc.country, region: loc.region };
 }
 
 app.post("/api/projects/:id/pledges/intent", rateLimit({ windowMs: 60000, max: 10 }), wrap(async (req, res) => {
@@ -350,7 +356,7 @@ app.post("/api/projects/:id/pledges/intent", rateLimit({ windowMs: 60000, max: 1
 
 app.post("/api/projects/:id/pledges", rateLimit({ windowMs: 60000, max: 10 }), wrap(async (req, res) => {
   const p = getProject(req.params.id);
-  const { amount, name, email } = validatePledge(req, p);
+  const { amount, name, email, country, region } = validatePledge(req, p);
   let charge;
   try {
     charge = payments.provider === "stripe"
@@ -363,10 +369,10 @@ app.post("/api/projects/:id/pledges", rateLimit({ windowMs: 60000, max: 10 }), w
   const dupe = db.prepare("SELECT 1 FROM pledges WHERE provider_ref = ?").get(charge.ref);
   if (dupe) throw new HttpError(409, "This payment was already recorded.");
   const isCreator = req.user?.id === p.creator_id ? 1 : 0;
-  db.prepare(`INSERT INTO pledges (project_id, backer_id, backer_name, backer_email, amount_cents, is_creator, anonymous, message, card_brand, card_last4, card_funding, provider, provider_ref)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  db.prepare(`INSERT INTO pledges (project_id, backer_id, backer_name, backer_email, amount_cents, is_creator, anonymous, message, card_brand, card_last4, card_funding, provider, provider_ref, backer_country, backer_region)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(p.id, req.user?.id ?? null, name, email, amount, isCreator, req.body.anonymous ? 1 : 0, String(req.body.message || "").slice(0, 280) || null,
-      charge.brand, charge.last4, charge.funding, payments.provider, charge.ref);
+      charge.brand, charge.last4, charge.funding, payments.provider, charge.ref, country, region);
   res.json({ ok: true, isCreator: Boolean(isCreator), card: `${charge.brand} ${charge.funding} •••• ${charge.last4}`, project: publicView(getProject(p.id)) });
 }));
 
@@ -375,6 +381,35 @@ app.get("/api/projects/:id/pledges", requireUser, (req, res) => {
   res.json(db.prepare(`SELECT id, backer_name AS name, backer_email AS email, amount_cents AS amountCents, is_creator AS isCreator, anonymous, message,
     card_brand AS cardBrand, card_last4 AS cardLast4, card_funding AS cardFunding, status, created_at AS createdAt, refunded_at AS refundedAt
     FROM pledges WHERE project_id = ? ORDER BY id DESC`).all(p.id));
+});
+
+// Country and state lists for the pledge form.
+app.get("/api/geo", (_req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.json({ countries: COUNTRY_OPTIONS, regions: REGION_OPTIONS });
+});
+
+// ------------------------------------------------------------------ reports
+
+function projectReport(p) {
+  const rows = db.prepare(`SELECT backer_name, backer_email, amount_cents, is_creator, anonymous, status, created_at, backer_country, backer_region
+    FROM pledges WHERE project_id = ?`).all(p.id);
+  return buildReport(rows, { startAt: p.start_at, endAt: p.end_at });
+}
+
+app.get("/api/projects/:id/report", requireUser, (req, res) => {
+  res.json(projectReport(ownProject(req)));
+});
+
+app.get("/api/projects/:id/report/backers.csv", requireUser, (req, res) => {
+  const p = ownProject(req);
+  const { backers } = projectReport(p);
+  const csv = toCsv(["Rank", "Name", "Email", "State/Province", "Country", "Total (USD)", "Pledges", "Largest pledge (USD)", "First pledge (UTC)", "Last pledge (UTC)", "Anonymous publicly", "Creator"],
+    backers.map((b) => [b.rank, b.name, b.email, b.regionName || "", b.countryName || "", (b.totalCents / 100).toFixed(2), b.pledges, (b.largestCents / 100).toFixed(2),
+      b.firstAt, b.lastAt, b.anonymous ? "yes" : "no", b.isCreator ? "yes" : "no"]));
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="project-${p.id}-backers.csv"`);
+  res.send("﻿" + csv);
 });
 
 // ------------------------------------------------------------------ bank accounts
@@ -469,7 +504,12 @@ function campaignView(c, phase) {
   };
 }
 
-const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+// Text that starts with = + - @ is prefixed with ' so spreadsheets don't run it as a formula.
+const csvCell = (v) => {
+  let s = String(v ?? "");
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return `"${s.replace(/"/g, '""')}"`;
+};
 const toCsv = (header, rows) => [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 
 // Keywords or ad copy as CSV, for loading into real ad accounts.

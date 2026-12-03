@@ -174,6 +174,11 @@ async function openPledgeDialog(p) {
         <input id="amt" type="number" min="1" step="1" required value="25"></div>
       <div class="field"><label for="pname">Name</label><input id="pname" required value="${esc(u?.name || "")}"></div>
       <div class="field"><label for="pemail">Email for receipt</label><input id="pemail" type="email" required value="${esc(u?.email || "")}"></div>
+      <div class="row" style="gap:.6rem;align-items:flex-start">
+        <div class="field" style="flex:1;min-width:160px"><label for="pcountry">Country</label><select id="pcountry" required><option value="">Loading…</option></select></div>
+        <div class="field" style="flex:1;min-width:160px" id="pregion-wrap"></div>
+      </div>
+      <p class="small muted" style="margin:-.4rem 0 .8rem">Your state and country are shared with the creator for their reports. They're never shown publicly.</p>
       <div class="field"><label for="pmsg">Message <span class="hint">(optional, shown publicly)</span></label><input id="pmsg" maxlength="280"></div>
       <div class="field"><label class="inline-options"><label><input type="checkbox" id="anon"> Hide my name publicly</label></label></div>
       <fieldset class="field" style="border:1px solid var(--line);border-radius:10px;padding:.8rem">
@@ -191,6 +196,7 @@ async function openPledgeDialog(p) {
   dlg.showModal();
   dlg.addEventListener("close", () => dlg.remove());
   dlg.querySelectorAll("[data-amt]").forEach((b) => b.addEventListener("click", () => { $("#amt", dlg).value = b.dataset.amt; }));
+  setupLocationFields(dlg).catch((e) => { $("#pledge-error", dlg).innerHTML = `<p class="notice error">${esc(e.message)}</p>`; });
 
   let cardEl = null;
   if (isStripe) {
@@ -208,6 +214,7 @@ async function openPledgeDialog(p) {
       amount: Number($("#amt", dlg).value),
       name: $("#pname", dlg).value, email: $("#pemail", dlg).value,
       message: $("#pmsg", dlg).value, anonymous: $("#anon", dlg).checked,
+      country: $("#pcountry", dlg).value, region: $("#pregion", dlg)?.value || "",
     };
     await busy($("#pay-btn", dlg), async () => {
       $("#pledge-error", dlg).innerHTML = "";
@@ -230,6 +237,26 @@ async function openPledgeDialog(p) {
       }
     });
   });
+}
+
+let geoData = null;
+async function setupLocationFields(dlg) {
+  geoData ||= await api("/api/geo");
+  const sel = $("#pcountry", dlg);
+  const pinned = 4; // US, CA, GB, AU first
+  sel.innerHTML = `<option value="">Choose…</option>` + geoData.countries.map((c, i) =>
+    `${i === pinned ? '<option disabled>──────────</option>' : ""}<option value="${c.code}">${esc(c.name)}</option>`).join("");
+  const guess = (navigator.language || "").split("-")[1]?.toUpperCase();
+  if (guess && geoData.countries.some((c) => c.code === guess)) sel.value = guess;
+  const renderRegion = () => {
+    const list = geoData.regions[sel.value];
+    const label = sel.value === "CA" ? "Province or territory" : "State";
+    $("#pregion-wrap", dlg).innerHTML = list
+      ? `<label for="pregion">${label}</label><select id="pregion" required><option value="">Choose…</option>${list.map((r) => `<option value="${r.code}">${esc(r.name)}</option>`).join("")}</select>`
+      : `<label for="pregion">State / region <span class="hint">(optional)</span></label><input id="pregion" maxlength="60" autocomplete="address-level1">`;
+  };
+  sel.addEventListener("change", renderRegion);
+  renderRegion();
 }
 
 // ------------------------------------------------------------------ auth
@@ -498,7 +525,7 @@ async function pageManage(id, tab = "overview") {
       <span class="pill ${p.status}">${esc(p.status.replace("_", " "))}</span><span class="spacer"></span>
       <a class="btn small" href="#/project/${p.id}">View page</a>
       ${["draft", "needs_changes", "scheduled"].includes(p.status) ? `<a class="btn small" href="#/edit/${p.id}">Edit</a>` : ""}</div>
-    <nav class="tabs" style="margin-top:1rem">${["overview", "backers", "marketing", "agents"].map((t) => `<button data-tab="${t}" class="${t === tab ? "active" : ""}">${t[0].toUpperCase() + t.slice(1)}${t === "marketing" ? " (AI)" : ""}</button>`).join("")}</nav>
+    <nav class="tabs" style="margin-top:1rem">${["overview", "reports", "backers", "marketing", "agents"].map((t) => `<button data-tab="${t}" class="${t === tab ? "active" : ""}">${t[0].toUpperCase() + t.slice(1)}${t === "marketing" ? " (AI)" : ""}</button>`).join("")}</nav>
     <div id="tab"></div>`;
   app.querySelector(".tabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]"); if (!b) return;
@@ -507,6 +534,7 @@ async function pageManage(id, tab = "overview") {
   });
   const el = $("#tab");
   if (tab === "overview") return manageOverview(el, p);
+  if (tab === "reports") return manageReports(el, p);
   if (tab === "backers") return manageBackers(el, p);
   if (tab === "marketing") return manageMarketing(el, p);
   if (tab === "agents") return manageAgents(el);
@@ -552,6 +580,156 @@ async function manageBackers(el, p) {
       <td class="num">${money(r.amountCents, 2)}</td><td class="small">${esc(r.cardBrand)} ${esc(r.cardFunding)} •••• ${esc(r.cardLast4)}</td>
       <td><span class="pill ${r.status}">${r.status}</span></td><td class="small">${esc(r.message || "")}</td></tr>`).join("")}</tbody></table></div>`
     : `<div class="card"><p style="margin:0">No pledges yet.</p></div>`;
+}
+
+// ------------------------------------------------------------------ reports
+
+async function manageReports(el, p) {
+  const r = await api(`/api/projects/${p.id}/report`);
+  const s = r.summary;
+  if (!s.pledges) {
+    el.innerHTML = `<div class="card"><h2>Reports</h2><p class="muted" style="margin:0">Reports fill in once your first pledge arrives: funding over time, pledge sizes, where your backers are, and a ranked backer list.</p></div>`;
+    return;
+  }
+  const loc = (b) => b.countryName ? `${b.regionName ? esc(b.regionName) + ", " : ""}${esc(b.countryName)}` : `<span class="muted">Not given</span>`;
+  const tile = (label, value, sub = "") => `<div class="card"><div class="muted small">${label}</div><div class="stat-big">${value}</div>${sub ? `<div class="small muted">${sub}</div>` : ""}</div>`;
+  const barList = (rows, total, fmt) => `<div class="barlist">${rows.map((x) => `
+      <div class="barlist-row"><span class="barlist-label">${esc(x.label)}</span>
+        <span class="barlist-track"><span class="barlist-fill" style="width:${total ? Math.max(1, (x.cents / total) * 100) : 0}%"></span></span>
+        <span class="barlist-val">${fmt(x)}</span></div>`).join("")}</div>`;
+  const maxSize = Math.max(...r.sizes.map((x) => x.count));
+
+  el.innerHTML = `
+    <div class="grid report-tiles">
+      ${tile("Raised", money(s.raisedCents), `${s.pledges} pledges from ${s.backers} backers`)}
+      ${tile("Average pledge", money(s.averageCents), `Median ${money(s.medianCents)}`)}
+      ${tile("Largest pledge", money(s.largestCents), `Top 10 backers gave ${s.top10SharePct}% of the total`)}
+      ${tile("Countries", s.countries, s.unknownLocation ? `${s.unknownLocation} backer${s.unknownLocation === 1 ? "" : "s"} without a location` : "Every backer has a location")}
+    </div>
+    ${s.refundedCount ? `<p class="small muted">${s.refundedCount} refunded pledge${s.refundedCount === 1 ? "" : "s"} (${money(s.refundedCents)}) are left out of these reports.</p>` : ""}
+
+    <section class="card" style="margin-top:1.25rem">
+      <h2>Funding per day</h2>
+      <div id="daily-chart" class="chart"></div>
+    </section>
+
+    <section class="card" style="margin-top:1.25rem">
+      <div class="row"><h2 style="margin:0">Where your top ${r.map.topN} backers are</h2><span class="spacer"></span>
+        <span class="small muted">Circle size = amount given. Click a circle for names.</span></div>
+      <div id="backer-map" class="backer-map" role="img" aria-label="Map of where the top ${r.map.topN} backers are located"></div>
+      ${r.map.mapped < r.map.topN ? `<p class="small muted" style="margin:.5rem 0 0">${r.map.topN - r.map.mapped} of the top ${r.map.topN} didn't give a location (pledges made before location was asked).</p>` : ""}
+      <p class="small muted" style="margin:.5rem 0 0">Markers sit at the centre of the backer's state, province or country, not at an address.</p>
+    </section>
+
+    <div class="grid" style="margin-top:1.25rem">
+      <section class="card"><h2>Top countries</h2>${barList(r.byCountry.slice(0, 10), s.raisedCents, (x) => `${money(x.cents)} · ${x.backers}`)}</section>
+      <section class="card"><h2>Top states and provinces</h2>${barList(r.byRegion.slice(0, 10), s.raisedCents, (x) => `${money(x.cents)} · ${x.backers}`)}</section>
+      <section class="card"><h2>Pledge sizes</h2>${`<div class="barlist">${r.sizes.map((x) => `
+        <div class="barlist-row"><span class="barlist-label">${x.label}</span>
+          <span class="barlist-track"><span class="barlist-fill" style="width:${maxSize ? Math.max(x.count ? 1 : 0, (x.count / maxSize) * 100) : 0}%"></span></span>
+          <span class="barlist-val">${x.count} · ${money(x.cents)}</span></div>`).join("")}</div>`}
+        <p class="small muted" style="margin:.6rem 0 0">Bars show the number of pledges in each range.</p></section>
+    </div>
+
+    <section class="card" style="margin-top:1.25rem">
+      <div class="row"><h2 style="margin:0">Backers by amount</h2><span class="spacer"></span>
+        <a class="btn small" href="/api/projects/${p.id}/report/backers.csv" download>Export CSV</a></div>
+      <p class="small muted">Largest to smallest. A backer who pledged more than once is shown once, with their total.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th class="num">#</th><th>Name</th><th>State / province</th><th>Country</th><th class="num">Total</th><th class="num">Pledges</th><th>Last pledge</th></tr></thead>
+        <tbody>${r.backers.slice(0, 500).map((b) => `<tr><td class="num">${b.rank}</td>
+          <td>${esc(b.name)}${b.isCreator ? ' <span class="pill">you</span>' : ""}${b.anonymous ? ' <span class="pill" title="Shown as Anonymous on the project page">anonymous</span>' : ""}</td>
+          <td>${b.regionName ? esc(b.regionName) : '<span class="muted">—</span>'}</td><td>${b.countryName ? esc(b.countryName) : '<span class="muted">Not given</span>'}</td>
+          <td class="num">${money(b.totalCents, 2)}</td><td class="num">${b.pledges}</td><td class="small">${fmtDate(b.lastAt)}</td></tr>`).join("")}</tbody>
+      </table></div>
+      ${r.backers.length > 500 ? `<p class="small muted">Showing the top 500 of ${r.backers.length}. Export the CSV for everyone.</p>` : ""}
+    </section>`;
+
+  dailyChart($("#daily-chart"), r.daily);
+  backerMap($("#backer-map"), r.map.markers).catch((e) => { $("#backer-map").innerHTML = `<p class="notice error">Map failed to load: ${esc(e.message)}</p>`; });
+}
+
+// Single-series bar chart of money raised per day, with a hover tooltip.
+function dailyChart(el, days) {
+  if (!days.length) { el.innerHTML = `<p class="muted">No data yet.</p>`; return; }
+  const W = 720, H = 220, L = 56, R = 8, T = 10, B = 26;
+  const max = Math.max(...days.map((d) => d.cents), 1);
+  const step = niceStep(max / 4);
+  const top = Math.ceil(max / step) * step;
+  const bw = (W - L - R) / days.length;
+  const y = (c) => T + (H - T - B) * (1 - c / top);
+  const ticks = []; for (let v = 0; v <= top; v += step) ticks.push(v);
+  const every = Math.ceil(days.length / 8);
+  const short = (d) => toDate(d + "T12:00:00Z").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Money raised per day">
+    ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid-line"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" class="axis-text">${money(v)}</text>`).join("")}
+    ${days.map((d, i) => {
+      const x = L + i * bw, w = Math.max(1, bw - 2), h = y(0) - y(d.cents);
+      return `<g class="bar-hit" data-i="${i}"><rect x="${x}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>
+        ${d.cents ? `<path class="bar" d="${roundedTop(x + 1, y(d.cents), w, h)}"/>` : ""}</g>`;
+    }).join("")}
+    ${days.map((d, i) => i % every === 0 ? `<text x="${L + i * bw + bw / 2}" y="${H - 8}" text-anchor="middle" class="axis-text">${short(d.date)}</text>` : "").join("")}
+  </svg><div class="chart-tip" hidden></div>
+  <details class="small"><summary>Show as table</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th class="num">Pledges</th><th class="num">Raised</th><th class="num">Running total</th></tr></thead>
+    <tbody>${days.map((d) => `<tr><td>${short(d.date)}</td><td class="num">${d.count}</td><td class="num">${money(d.cents)}</td><td class="num">${money(d.cumulativeCents)}</td></tr>`).join("")}</tbody></table></div></details>`;
+  const tip = $(".chart-tip", el);
+  el.querySelectorAll(".bar-hit").forEach((g) => {
+    g.addEventListener("mouseenter", () => {
+      const d = days[Number(g.dataset.i)];
+      tip.innerHTML = `<strong>${short(d.date)}</strong><br>${money(d.cents)} from ${d.count} pledge${d.count === 1 ? "" : "s"}<br><span class="muted">Running total ${money(d.cumulativeCents)}</span>`;
+      tip.hidden = false;
+      const box = el.getBoundingClientRect(), gb = g.getBoundingClientRect();
+      tip.style.left = `${Math.min(box.width - 190, Math.max(0, gb.left - box.left + gb.width / 2 - 90))}px`;
+      g.classList.add("hover");
+    });
+    g.addEventListener("mouseleave", () => { tip.hidden = true; g.classList.remove("hover"); });
+  });
+}
+
+function niceStep(raw) {
+  const p = 10 ** Math.floor(Math.log10(Math.max(raw, 1)));
+  return [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw) || 10 * p;
+}
+
+// Bar with 4px rounded top corners, anchored flat on the baseline.
+function roundedTop(x, y, w, h) {
+  const r = Math.min(4, w / 2, h);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+
+let leafletReady = null;
+function loadLeaflet() {
+  leafletReady ||= new Promise((resolve, reject) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet"; css.href = "/vendor/leaflet/leaflet.css";
+    document.head.append(css);
+    const s = document.createElement("script");
+    s.src = "/vendor/leaflet/leaflet.js"; s.onload = () => resolve(window.L); s.onerror = () => { leafletReady = null; reject(new Error("could not load the map library")); };
+    document.head.append(s);
+  });
+  return leafletReady;
+}
+
+async function backerMap(el, markers) {
+  const L = await loadLeaflet();
+  if (!el.isConnected) return;
+  const map = L.map(el, { scrollWheelZoom: false, worldCopyJump: true }).setView([30, 0], 2);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 10, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(map);
+  if (!markers.length) return;
+  const max = Math.max(...markers.map((m) => m.cents));
+  const brand = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim() || "#0e8a5f";
+  const layer = L.featureGroup().addTo(map);
+  for (const m of markers) {
+    const radius = 6 + 22 * Math.sqrt(m.cents / max); // area ∝ amount
+    const names = m.backers.slice(0, 12).map((b) => `<li>#${b.rank} ${esc(b.name)}${b.anonymous ? " (anonymous)" : ""} · ${money(b.totalCents)}</li>`).join("");
+    L.circleMarker([m.lat, m.lng], { radius, color: "#fff", weight: 2, fillColor: brand, fillOpacity: 0.75 })
+      .bindPopup(`<strong>${esc(m.label)}</strong><br>${m.backers.length} top backer${m.backers.length === 1 ? "" : "s"} · ${money(m.cents)}<ul class="map-pop">${names}</ul>${m.backers.length > 12 ? `<span class="muted">+${m.backers.length - 12} more</span>` : ""}`)
+      .bindTooltip(`${esc(m.label)}: ${money(m.cents)}`)
+      .addTo(layer);
+  }
+  map.fitBounds(layer.getBounds().pad(0.3), { maxZoom: 5 });
 }
 
 async function manageMarketing(el, p) {
