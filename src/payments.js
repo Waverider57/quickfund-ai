@@ -36,6 +36,18 @@ async function stripe(method, pathname, params, { idempotencyKey } = {}) {
   return data;
 }
 
+// Stripe API v2 (JSON bodies, pinned version). New Connect platforms must create
+// and onboard connected accounts with Accounts v2; charges and transfers stay on v1.
+const STRIPE_V2_VERSION = process.env.STRIPE_V2_VERSION || "2026-11-18.endive";
+async function stripeV2(method, pathname, json) {
+  const headers = { Authorization: `Bearer ${STRIPE_KEY}`, "Stripe-Version": STRIPE_V2_VERSION };
+  if (json) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${STRIPE_API}/v2/${pathname}`, { method, headers, body: json ? JSON.stringify(json) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new PaymentError(data.error?.message || data.error?.code || `Stripe error ${res.status}`);
+  return data;
+}
+
 // ---------- Stripe: charging backers ----------
 // "Separate charges and transfers": the backer pays Quikfund AI's Stripe account.
 // The money is held there until the campaign ends, then transferred to the
@@ -90,36 +102,47 @@ export async function intentCharge(intentId) {
 
 // ---------- Stripe Connect: paying creators ----------
 
+// Creators get an Accounts v2 "recipient" account: it can receive transfers from
+// Quikfund AI, has the Express dashboard, and Quikfund AI collects fees and is
+// liable for losses (Stripe requires both for Express).
 export async function createConnectedAccount({ email, userId }) {
-  const acct = await stripe("POST", "accounts", {
-    type: "express",
-    country: PAYOUT_COUNTRY,
-    email,
-    "capabilities[transfers][requested]": "true",
-    "business_profile[product_description]": "Crowdfunding project on Quikfund AI",
-    "metadata[user_id]": String(userId),
+  const acct = await stripeV2("POST", "core/accounts", {
+    contact_email: email,
+    identity: { country: PAYOUT_COUNTRY },
+    dashboard: "express",
+    defaults: { responsibilities: { fees_collector: "application", losses_collector: "application" } },
+    configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
+    metadata: { user_id: String(userId) },
   });
   return acct.id;
 }
 
 // One-time link to Stripe's hosted onboarding (identity + bank account).
 export async function onboardingLink(accountId, { returnUrl, refreshUrl }) {
-  const link = await stripe("POST", "account_links", {
-    account: accountId, type: "account_onboarding", return_url: returnUrl, refresh_url: refreshUrl,
+  const link = await stripeV2("POST", "core/account_links", {
+    account: accountId,
+    use_case: {
+      type: "account_onboarding",
+      account_onboarding: { configurations: ["recipient"], return_url: returnUrl, refresh_url: refreshUrl },
+    },
   });
   return link.url;
 }
 
 export async function accountStatus(accountId) {
-  const a = await stripe("GET", `accounts/${encodeURIComponent(accountId)}`);
-  const due = [...(a.requirements?.currently_due || []), ...(a.requirements?.past_due || [])];
+  const a = await stripeV2("GET", `core/accounts/${encodeURIComponent(accountId)}?include[0]=configuration.recipient&include[1]=requirements`);
+  const transfers = a.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers || {};
+  const active = transfers.status === "active";
+  // Things the creator still has to provide (not ones waiting on Stripe's review).
+  const due = (a.requirements?.entries || []).filter((e) =>
+    e.awaiting_action_from !== "stripe" && ["currently_due", "past_due"].includes(e.minimum_deadline?.status));
   return {
-    detailsSubmitted: Boolean(a.details_submitted),
-    payoutsEnabled: Boolean(a.payouts_enabled),
-    transfersActive: a.capabilities?.transfers === "active",
-    ready: Boolean(a.details_submitted && a.payouts_enabled && a.capabilities?.transfers === "active"),
-    requirementsDue: [...new Set(due)],
-    disabledReason: a.requirements?.disabled_reason || null,
+    detailsSubmitted: active || due.length === 0,
+    payoutsEnabled: active,
+    transfersActive: active,
+    ready: active,
+    requirementsDue: [...new Set(due.map((e) => e.description || e.reference?.resource || "item"))],
+    disabledReason: active ? null : transfers.status_details?.[0]?.code || transfers.status || null,
   };
 }
 
