@@ -57,7 +57,8 @@ export async function createIntent({ amountCents, projectId, email }) {
   const pi = await stripe("POST", "payment_intents", {
     amount: String(amountCents),
     currency: CURRENCY,
-    "payment_method_types[]": "card",
+    // No payment_method_types: Stripe now takes payment methods from the Dashboard
+    // settings. The browser confirms with a card (confirmCardPayment).
     receipt_email: email,
     transfer_group: `project_${projectId}`,
     "metadata[project_id]": String(projectId),

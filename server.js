@@ -153,8 +153,28 @@ app.post("/api/auth/logout", (req, res) => {
 // ------------------------------------------------------------------ projects
 
 app.get("/api/projects", (req, res) => {
-  const rows = db.prepare("SELECT * FROM projects WHERE status IN ('live', 'ended') ORDER BY status = 'ended', start_at DESC LIMIT 100").all();
+  const rows = req.query.status === "ended"
+    ? db.prepare("SELECT * FROM projects WHERE status = 'ended' ORDER BY end_at DESC LIMIT 100").all()
+    : req.query.status === "live"
+      ? db.prepare("SELECT * FROM projects WHERE status = 'live' ORDER BY start_at DESC LIMIT 100").all()
+      : db.prepare("SELECT * FROM projects WHERE status IN ('live', 'ended') ORDER BY status = 'ended', start_at DESC LIMIT 100").all();
   res.json(rows.map((r) => publicView(rowToProject(r))));
+});
+
+// Platform track record: how many completed (ended) campaigns reached their goal.
+app.get("/api/stats", (_req, res) => {
+  const s = db.prepare(`
+    SELECT COUNT(*) AS completed,
+           COALESCE(SUM(CASE WHEN p.goal_cents > 0 AND COALESCE(f.raised, 0) >= p.goal_cents THEN 1 ELSE 0 END), 0) AS funded
+    FROM projects p
+    LEFT JOIN (SELECT project_id, SUM(amount_cents) AS raised FROM pledges WHERE status = 'succeeded' GROUP BY project_id) f
+      ON f.project_id = p.id
+    WHERE p.status = 'ended'`).get();
+  const live = db.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'live'").get().n;
+  res.json({
+    liveCount: live, completedCount: s.completed, fundedCount: s.funded,
+    fundedPercent: s.completed ? Math.round((s.funded / s.completed) * 100) : null,
+  });
 });
 
 app.get("/api/projects/:id", (req, res) => {
@@ -367,7 +387,13 @@ app.post("/api/projects/:id/pledges/intent", rateLimit({ windowMs: 60000, max: 1
   if (payments.provider !== "stripe") throw new HttpError(400, "Card intents are only used with Stripe.");
   const p = getProject(req.params.id);
   const { amount, email } = validatePledge(req, p);
-  res.json(await payments.createIntent({ amountCents: amount, projectId: p.id, email }));
+  try {
+    res.json(await payments.createIntent({ amountCents: amount, projectId: p.id, email }));
+  } catch (err) {
+    if (!(err instanceof payments.PaymentError)) throw err;
+    console.error(`[pledges] Stripe couldn't create a payment for project ${p.id}: ${err.message}`);
+    throw new HttpError(502, "We couldn't start the card payment right now. Your card hasn't been charged. Please try again in a few minutes.");
+  }
 }));
 
 app.post("/api/projects/:id/pledges", rateLimit({ windowMs: 60000, max: 10 }), wrap(async (req, res) => {

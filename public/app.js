@@ -76,26 +76,58 @@ function progressBlock(p) {
 
 // ------------------------------------------------------------------ pages
 
-async function pageHome() {
-  const projects = await api("/api/projects");
-  app.innerHTML = `
-    <section class="hero">
-      <h1>Fund ideas, fast. Get there with AI.</h1>
-      <p>Launch a crowdfunding project in minutes. Our AI reviews your page before it goes live, answers your questions, and runs your marketing across search, video, social and email.</p>
-      <div class="row"><a class="btn primary" href="#/new">Start a project</a><a class="btn" href="#projects">Browse projects</a></div>
-    </section>
-    <h2 id="projects">Live projects</h2>
-    ${projects.length ? `<div class="grid">${projects.map((p) => `
+// Share of completed campaigns that reached their goal.
+function completedFigure(s) {
+  if (!s.completedCount) {
+    return `<div class="card stat-figure"><div class="muted small">Completed projects</div>
+      <div class="stat-big">—</div><p class="small muted" style="margin:0">No campaigns have finished yet. The success rate appears here once the first one ends.</p></div>`;
+  }
+  return `<div class="card stat-figure" role="figure" aria-label="${s.fundedPercent}% of completed projects reached their goal">
+    <div class="muted small">Completed projects that reached their goal</div>
+    <div class="stat-big">${s.fundedPercent}%</div>
+    <div class="progress" aria-hidden="true"><div style="width:${s.fundedPercent}%"></div></div>
+    <p class="small muted" style="margin:.4rem 0 0">${s.fundedCount} of ${s.completedCount} completed project${s.completedCount === 1 ? "" : "s"} · ${s.liveCount} live now</p>
+  </div>`;
+}
+
+function projectCard(p) {
+  const done = p.status === "ended";
+  const reached = done && p.displayedGoalCents > 0 && p.raisedCents >= p.displayedGoalCents;
+  return `
       <a class="card project-card" href="#/project/${p.id}">
         <div class="thumb" style="background-image:url('${esc(p.photos[0] || "")}')"></div>
         <div class="body">
           <span class="muted small">${esc(p.category)} · by ${esc(p.creatorName)}</span>
           <h3>${esc(p.title)}</h3>
+          ${done ? `<span><span class="pill ${reached ? "live" : ""}">${reached ? "Goal reached" : "Ended"}</span>${p.endAt ? ` <span class="muted small">${fmtDate(p.endAt)}</span>` : ""}</span>` : ""}
           <p class="muted small" style="margin:0">${esc(p.description.slice(0, 120))}${p.description.length > 120 ? "…" : ""}</p>
           <span class="spacer"></span>
           ${progressBlock(p)}
         </div>
-      </a>`).join("")}</div>` : `<div class="card"><p>No live projects yet. <a href="#/new">Be the first to launch one.</a></p></div>`}`;
+      </a>`;
+}
+
+async function pageHome(tab = "live") {
+  const [projects, stats] = await Promise.all([api(`/api/projects?status=${tab === "completed" ? "ended" : "live"}`), api("/api/stats")]);
+  const empty = tab === "completed"
+    ? `<div class="card"><p style="margin:0">No completed projects yet. Finished campaigns will be listed here.</p></div>`
+    : `<div class="card"><p style="margin:0">No live projects yet. <a href="#/new">Be the first to launch one.</a></p></div>`;
+  app.innerHTML = `
+    <section class="hero">
+      <h1>Fund ideas, fast. Get there with AI.</h1>
+      <p>Launch a crowdfunding project in minutes. Our AI reviews your page before it goes live, answers your questions, and runs your marketing across search, video, social and email.</p>
+      <div class="row"><a class="btn primary" href="#/new">Start a project</a><a class="btn" href="#/projects">Browse projects</a></div>
+    </section>
+    ${completedFigure(stats)}
+    <nav class="tabs" id="projects" style="margin-top:1.5rem">
+      <button data-tab="live" class="${tab === "live" ? "active" : ""}">Live projects (${stats.liveCount})</button>
+      <button data-tab="completed" class="${tab === "completed" ? "active" : ""}">Completed projects (${stats.completedCount})</button>
+    </nav>
+    ${projects.length ? `<div class="grid">${projects.map(projectCard).join("")}</div>` : empty}`;
+  app.querySelector(".tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]"); if (!b) return;
+    location.hash = b.dataset.tab === "completed" ? "#/completed" : "#/projects";
+  });
 }
 
 async function pageProject(id) {
@@ -981,6 +1013,9 @@ async function route() {
   try {
     switch (parts[0]) {
       case "": return await pageHome();
+      case "projects": case "completed":
+        await pageHome(parts[0] === "completed" ? "completed" : "live");
+        return document.getElementById("projects")?.scrollIntoView({ block: "start" });
       case "project": return await pageProject(parts[1]);
       case "login": return pageAuth("login");
       case "signup": return pageAuth("signup");
