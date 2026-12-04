@@ -161,6 +161,18 @@ app.get("/api/projects", (req, res) => {
   res.json(rows.map((r) => publicView(rowToProject(r))));
 });
 
+// Test mode only: end a live campaign now, so payouts can be tried without
+// waiting for the end date. Refused when real money is being charged.
+app.post("/api/projects/:id/end-now", requireUser, (req, res) => {
+  if (!DEMO_MODE && !payments.testMode) throw new HttpError(403, "Campaigns can only be ended early in test mode.");
+  const p = ownProject(req);
+  if (p.status !== "live") throw new HttpError(400, "Only a live campaign can be ended.");
+  db.prepare("UPDATE projects SET end_at = ? WHERE id = ?").run(new Date().toISOString(), p.id);
+  console.log(`[test] Project ${p.id} ended early by its creator`);
+  launchDueProjects();
+  res.json({ ok: true });
+});
+
 // Platform track record: how many completed (ended) campaigns reached their goal.
 app.get("/api/stats", (_req, res) => {
   const s = db.prepare(`

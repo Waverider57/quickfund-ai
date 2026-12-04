@@ -609,6 +609,11 @@ function manageOverview(el, p) {
         <p class="muted">You can contribute to your own campaign with a credit or debit card. It's shown publicly as a creator contribution.</p>
         ${p.status === "live" ? `<button class="btn primary" id="self-fund">Contribute</button>` : `<p class="small muted">Available once the project is live.</p>`}
       </section>
+      ${p.status === "live" && (config.stripeTestMode || config.paymentProvider === "demo") ? `<section class="card stack">
+        <h2>End campaign now <span class="pill needs_changes">Test mode</span></h2>
+        <p class="muted">Ends this campaign immediately so you can try the payout. This can't be undone: the project moves to Completed and stops taking pledges. Not available once real payments are switched on.</p>
+        <button class="btn" id="end-now-btn">End campaign now</button>
+      </section>` : ""}
       <section class="card stack">
         <h2>Delete project</h2>
         ${p.payout?.paidCount ? `<p class="muted">Funds from this project have been paid out to you, so it can't be deleted with automatic refunds. Contact support if a backer needs a refund.</p>` : `
@@ -617,6 +622,14 @@ function manageOverview(el, p) {
       </section>
     </div>`;
   $("#self-fund")?.addEventListener("click", () => openPledgeDialog(p));
+  $("#end-now-btn")?.addEventListener("click", (e) => {
+    if (!confirm(`End "${p.title}" now? It stops taking pledges and its payout is sent. This can't be undone.`)) return;
+    busy(e.currentTarget, async () => {
+      await api(`/api/projects/${p.id}/end-now`, { method: "POST" });
+      toast("Campaign ended. Sending the payout…", 5000);
+      setTimeout(() => pageManage(p.id, "overview"), 3000);
+    });
+  });
   $("#delete-btn")?.addEventListener("click", (e) => {
     const typed = prompt(`Type DELETE to remove "${p.title}" and refund ${p.backers} pledge(s).`);
     if (typed !== "DELETE") return;
