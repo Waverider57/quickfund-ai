@@ -18,10 +18,15 @@ export const testMode = provider === "stripe" && STRIPE_KEY.startsWith("sk_test_
 export const CURRENCY = (process.env.CURRENCY || "cad").toLowerCase();
 // Country of creators' Stripe accounts (they must be able to receive CURRENCY).
 export const PAYOUT_COUNTRY = (process.env.PAYOUT_COUNTRY || "CA").toUpperCase();
-// Quikfund's share of each pledge, taken from the creator's payout.
+// FundFast's share of each pledge, taken from the creator's payout.
 export const PLATFORM_FEE_PERCENT = Math.min(50, Math.max(0, Number(process.env.PLATFORM_FEE_PERCENT ?? 5)));
 
-export class PaymentError extends Error {}
+export class PaymentError extends Error {
+  constructor(message, status = null) { super(message); this.status = status; }
+}
+// Stripe answered that the object doesn't exist for this API key (e.g. it belongs to
+// a different Stripe account, or to test mode when we're live).
+export const isMissing = (err) => err instanceof PaymentError && (err.status === 404 || err.status === 403 || /no such/i.test(err.message));
 
 async function stripe(method, pathname, params, { idempotencyKey } = {}) {
   const body = params ? new URLSearchParams(params).toString() : undefined;
@@ -31,8 +36,8 @@ async function stripe(method, pathname, params, { idempotencyKey } = {}) {
   };
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   const res = await fetch(`${STRIPE_API}/v1/${pathname}`, { method, headers, body });
-  const data = await res.json();
-  if (!res.ok) throw new PaymentError(data.error?.message || `Stripe error ${res.status}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new PaymentError(data.error?.message || `Stripe error ${res.status}`, res.status);
   return data;
 }
 
@@ -44,12 +49,27 @@ async function stripeV2(method, pathname, json) {
   if (json) headers["Content-Type"] = "application/json";
   const res = await fetch(`${STRIPE_API}/v2/${pathname}`, { method, headers, body: json ? JSON.stringify(json) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new PaymentError(data.error?.message || data.error?.code || `Stripe error ${res.status}`);
+  if (!res.ok) throw new PaymentError(data.error?.message || data.error?.code || `Stripe error ${res.status}`, res.status);
   return data;
 }
 
+// Which Stripe account (and mode) the keys belong to, e.g. "acct_123:test". Connected
+// accounts and charges only exist under the account that created them.
+let platformKeyCache = null;
+export async function platformKey() {
+  if (!platformKeyCache) {
+    const a = await stripe("GET", "account");
+    platformKeyCache = `${a.id}:${testMode ? "test" : "live"}`;
+  }
+  return platformKeyCache;
+}
+export async function intentExists(intentId) {
+  try { await stripe("GET", `payment_intents/${encodeURIComponent(intentId)}`); return true; }
+  catch (err) { if (isMissing(err)) return false; throw err; }
+}
+
 // ---------- Stripe: charging backers ----------
-// "Separate charges and transfers": the backer pays Quikfund AI's Stripe account.
+// "Separate charges and transfers": the backer pays FundFast AI's Stripe account.
 // The money is held there until the campaign ends, then transferred to the
 // creator's connected account (see payouts.js).
 
@@ -104,7 +124,7 @@ export async function intentCharge(intentId) {
 // ---------- Stripe Connect: paying creators ----------
 
 // Creators get an Accounts v2 "recipient" account: it can receive transfers from
-// Quikfund AI, has the Express dashboard, and Quikfund AI collects fees and is
+// FundFast AI, has the Express dashboard, and FundFast AI collects fees and is
 // liable for losses (Stripe requires both for Express).
 export async function createConnectedAccount({ email, userId }) {
   const acct = await stripeV2("POST", "core/accounts", {
@@ -155,7 +175,7 @@ export async function dashboardLink(accountId) {
 
 // Send one pledge's net amount to the creator. source_transaction ties the
 // transfer to the backer's charge, so it goes through even while those funds
-// are still pending in Quikfund's balance. The idempotency key makes retries safe.
+// are still pending in FundFast's balance. The idempotency key makes retries safe.
 export async function transferToCreator({ pledgeId, amountCents, accountId, chargeId, projectId }) {
   const tr = await stripe("POST", "transfers", {
     amount: String(amountCents),
@@ -215,6 +235,9 @@ export function demoTransfer() {
 // ---------- Refunds (both providers) ----------
 
 export async function refund(pledge) {
+  if (pledge.provider === "stripe_other") {
+    throw new PaymentError("This pledge was paid through a previous Stripe account. Refund it from that account's Stripe dashboard.");
+  }
   if (pledge.provider === "stripe") {
     const r = await stripe("POST", "refunds", { payment_intent: pledge.provider_ref });
     return r.id;

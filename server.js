@@ -420,14 +420,15 @@ app.post("/api/projects/:id/pledges", rateLimit({ windowMs: 60000, max: 10 }), w
     if (err instanceof payments.PaymentError) throw new HttpError(402, err.message);
     throw err;
   }
+  const stripePlatform = payments.provider === "stripe" ? await payments.platformKey() : null;
   const dupe = db.prepare("SELECT 1 FROM pledges WHERE provider_ref = ?").get(charge.ref);
   if (dupe) throw new HttpError(409, "This payment was already recorded.");
   const isCreator = req.user?.id === p.creator_id ? 1 : 0;
-  db.prepare(`INSERT INTO pledges (project_id, backer_id, backer_name, backer_email, amount_cents, is_creator, anonymous, message, card_brand, card_last4, card_funding, provider, provider_ref, backer_country, backer_region, currency, charge_id, stripe_fee_cents)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  db.prepare(`INSERT INTO pledges (project_id, backer_id, backer_name, backer_email, amount_cents, is_creator, anonymous, message, card_brand, card_last4, card_funding, provider, provider_ref, backer_country, backer_region, currency, charge_id, stripe_fee_cents, stripe_platform)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(p.id, req.user?.id ?? null, name, email, amount, isCreator, req.body.anonymous ? 1 : 0, String(req.body.message || "").slice(0, 280) || null,
       charge.brand, charge.last4, charge.funding, payments.provider, charge.ref, country, region,
-      payments.CURRENCY, charge.chargeId ?? null, charge.feeCents ?? (payments.provider === "demo" ? 0 : null));
+      payments.CURRENCY, charge.chargeId ?? null, charge.feeCents ?? (payments.provider === "demo" ? 0 : null), stripePlatform);
   res.json({ ok: true, isCreator: Boolean(isCreator), card: `${charge.brand} ${charge.funding} •••• ${charge.last4}`, project: publicView(getProject(p.id)) });
 }));
 
@@ -497,6 +498,7 @@ app.get("/api/payouts/account", requireUser, wrap(async (req, res) => {
   const u = db.prepare("SELECT stripe_account_id, payouts_ready FROM users WHERE id = ?").get(req.user.id);
   if (!u.stripe_account_id) return res.json({ ...out, connected: false, ready: false });
   const st = await refreshCreatorAccount(req.user.id);
+  if (!st) return res.json({ ...out, connected: false, ready: false }); // account was under other Stripe keys
   res.json({ ...out, connected: true, ready: st.ready, detailsSubmitted: st.detailsSubmitted, requirementsDue: st.requirementsDue.length, disabledReason: st.disabledReason });
 }));
 
@@ -509,7 +511,7 @@ app.post("/api/payouts/onboard", requireUser, rateLimit({ windowMs: 60000, max: 
     let { stripe_account_id: acct } = db.prepare("SELECT stripe_account_id FROM users WHERE id = ?").get(req.user.id);
     if (!acct) {
       acct = await payments.createConnectedAccount({ email: req.user.email, userId: req.user.id });
-      db.prepare("UPDATE users SET stripe_account_id = ? WHERE id = ?").run(acct, req.user.id);
+      db.prepare("UPDATE users SET stripe_account_id = ?, stripe_platform = ? WHERE id = ?").run(acct, await payments.platformKey(), req.user.id);
     }
     const base = siteBase(req);
     const url = await payments.onboardingLink(acct, { returnUrl: `${base}/payouts/return`, refreshUrl: `${base}/payouts/return?expired=1` });
@@ -673,7 +675,7 @@ app.get("/api/projects/:id/campaign/export/:type", requireUser, (req, res) => {
   sendCampaignExport(res, c, req.params.type, `project-${p.id}`);
 });
 
-// ---- platform campaigns (admins market Quikfund AI to creators and backers)
+// ---- platform campaigns (admins market FundFast AI to creators and backers)
 
 function platformAudience(req) {
   const a = req.params.audience;
@@ -709,7 +711,7 @@ app.get("/api/platform/campaigns/:audience/export/:type", requireAdmin, (req, re
   const audience = platformAudience(req);
   const c = platformCampaign(audience);
   if (!c) throw new HttpError(404, "That campaign hasn't been started.");
-  sendCampaignExport(res, c, req.params.type, `quickfund-${audience}`);
+  sendCampaignExport(res, c, req.params.type, `fundfast-${audience}`);
 });
 
 app.get("/api/marketing/pool", requireUser, (_req, res) => res.json(pool.snapshot()));
@@ -746,7 +748,7 @@ setInterval(launchDueProjects, 60_000);
 startMarketing();
 
 app.listen(PORT, async () => {
-  console.log(`Quikfund AI running at http://localhost:${PORT}`);
+  console.log(`FundFast AI running at http://localhost:${PORT}`);
   const ai = await probeAI();
   console.log(`Payments: ${payments.provider}${DEMO_MODE ? " (no real money moves)" : payments.testMode ? " TEST MODE" : " LIVE"} in ${payments.CURRENCY.toUpperCase()}, platform fee ${payments.PLATFORM_FEE_PERCENT}% | AI: ${ai.enabled ? ai.model : `offline, using rule-based fallbacks (${ai.lastError})`} | Marketing channels: ${channelMode()}`);
 });

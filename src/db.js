@@ -188,16 +188,18 @@ addColumns("pledges", {
   currency: "TEXT",                  // charge currency (lowercase ISO)
   charge_id: "TEXT",                 // Stripe charge (source of the payout transfer)
   stripe_fee_cents: "INTEGER",       // Stripe's processing fee for this charge
-  platform_fee_cents: "INTEGER",     // Quikfund's fee, set at payout
+  platform_fee_cents: "INTEGER",     // FundFast's fee, set at payout
   transfer_ref: "TEXT",              // payout transfer to the creator
   transfer_cents: "INTEGER",
   transferred_at: "TEXT",
   payout_error: "TEXT",              // last payout failure, shown to the creator
+  stripe_platform: "TEXT",           // Stripe account + mode that took the payment (see syncStripePlatform)
 });
 addColumns("users", {
   stripe_account_id: "TEXT",         // creator's Stripe Connect Express account
   payouts_ready: "INTEGER NOT NULL DEFAULT 0",
   stripe_checked_at: "TEXT",
+  stripe_platform: "TEXT",           // Stripe account + mode the connected account was created under
 });
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS campaigns_platform_audience ON campaigns(audience) WHERE kind = 'platform'");
 

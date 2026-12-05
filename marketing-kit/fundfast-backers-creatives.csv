@@ -14,7 +14,7 @@
 "Bing Ads","headline","Find Your Next Favorite Idea","28","active"
 "Bing Ads","headline","Fund New Ideas Today","20","active"
 "Bing Ads","headline","Help a Project Reach Its Goal","29","active"
-"Bing Ads","headline","Quikfund AI Crowdfunding","24","active"
+"Bing Ads","headline","FundFast AI Crowdfunding","24","active"
 "Bing Ads","headline","Browse Live Campaigns","21","active"
 "Bing Ads","headline","Questions? Ask Our AI Helper","28","active"
 "Bing Ads","headline","Back a Project in Minutes","25","active"
@@ -24,18 +24,18 @@
 
 Hi,
 
-Creators on Quikfund AI are raising money for new projects right now. Every project is reviewed by AI before it goes live, and you can pledge by credit or debit card in a few steps.
+Creators on FundFast AI are raising money for new projects right now. Every project is reviewed by AI before it goes live, and you can pledge by credit or debit card in a few steps.
 
 If a creator deletes their project, every backer is refunded to the card they used.
 
-Browse live projects: http://localhost:3000/?utm_source=quickfund_agents&utm_campaign=platform_backers#/","411","active"
+Browse live projects: http://localhost:3000/?utm_source=fundfast_agents&utm_campaign=platform_backers#/","411","active"
 "Email","email","Subject: Help a creator reach their goal
 
 Hi,
 
-A single pledge can be what gets an idea over the line. Find a Quikfund AI project you believe in and back it, anonymously if you prefer.
+A single pledge can be what gets an idea over the line. Find a FundFast AI project you believe in and back it, anonymously if you prefer.
 
-See what's live: http://localhost:3000/?utm_source=quickfund_agents&utm_campaign=platform_backers#/","285","active"
+See what's live: http://localhost:3000/?utm_source=fundfast_agents&utm_campaign=platform_backers#/","285","active"
 "Google Ads","description","Browse live crowdfunding projects and back the ones you believe in by credit or debit.","86","active"
 "Google Ads","description","Every project is reviewed by AI before it goes live, and creators verify their bank.","84","active"
 "Google Ads","description","If a creator deletes their project, every backer is refunded to their original card.","84","active"
@@ -51,16 +51,16 @@ See what's live: http://localhost:3000/?utm_source=quickfund_agents&utm_campaign
 "Google Ads","headline","Find Your Next Favorite Idea","28","active"
 "Google Ads","headline","Fund New Ideas Today","20","active"
 "Google Ads","headline","Help a Project Reach Its Goal","29","active"
-"Google Ads","headline","Quikfund AI Crowdfunding","24","active"
+"Google Ads","headline","FundFast AI Crowdfunding","24","active"
 "Google Ads","headline","Browse Live Campaigns","21","active"
 "Google Ads","headline","Questions? Ask Our AI Helper","28","active"
 "Google Ads","headline","Back a Project in Minutes","25","active"
 "Google Ads","headline","Every Pledge Helps","18","active"
 "Google Ads","headline","See What Creators Are Building","30","active"
-"Social media","social_post","Looking for something new to support? Browse live projects on Quikfund AI and back the ideas you believe in. http://localhost:3000/?utm_source=quickfund_agents&utm_campaign=platform_backers#/ #crowdfunding #supportcreators","222","paused"
-"Social media","social_post","Every project on Quikfund AI is reviewed by AI before it goes live, and creators verify their bank account. Find one to back today. http://localhost:3000/?utm_source=quickfund_agents&utm_campaign=platform_backers#/ #crowdfunding","228","active"
-"Social media","social_post","Back a project with your credit or debit card in a few steps. If a creator deletes their project, every backer is refunded to their card. http://localhost:3000/?utm_source=quickfund_agents&utm_campaign=platform_backers#/ #crowdfunding","234","active"
-"Social media","social_post","Independent creators are building new things right now. See what's live on Quikfund AI. http://localhost:3000/?utm_source=quickfund_agents&utm_campaign=platform_backers#/ #indie #crowdfunding","191","paused"
+"Social media","social_post","Looking for something new to support? Browse live projects on FundFast AI and back the ideas you believe in. http://localhost:3000/?utm_source=fundfast_agents&utm_campaign=platform_backers#/ #crowdfunding #supportcreators","222","paused"
+"Social media","social_post","Every project on FundFast AI is reviewed by AI before it goes live, and creators verify their bank account. Find one to back today. http://localhost:3000/?utm_source=fundfast_agents&utm_campaign=platform_backers#/ #crowdfunding","228","active"
+"Social media","social_post","Back a project with your credit or debit card in a few steps. If a creator deletes their project, every backer is refunded to their card. http://localhost:3000/?utm_source=fundfast_agents&utm_campaign=platform_backers#/ #crowdfunding","234","active"
+"Social media","social_post","Independent creators are building new things right now. See what's live on FundFast AI. http://localhost:3000/?utm_source=fundfast_agents&utm_campaign=platform_backers#/ #indie #crowdfunding","191","paused"
 "TikTok Ads","description","Browse live crowdfunding projects and back the ones you believe in by credit or debit.","86","paused"
 "TikTok Ads","description","Every project is reviewed by AI before it goes live, and creators verify their bank.","84","active"
 "TikTok Ads","description","If a creator deletes their project, every backer is refunded to their original card.","84","active"
@@ -69,10 +69,10 @@ See what's live: http://localhost:3000/?utm_source=quickfund_agents&utm_campaign
 "TikTok Ads","description","Discover new ideas from independent creators and help them reach their goal.","76","active"
 "TikTok Ads","video_script","HOOK (0-3s): ""Want to see what people are building right now?""
 BODY: Quick scroll through live project cards with progress bars.
-CTA: ""Find one to back on Quikfund AI.""","168","active"
+CTA: ""Find one to back on FundFast AI.""","168","active"
 "TikTok Ads","video_script","HOOK (0-3s): ""Back an idea in under a minute.""
 BODY: Show opening a project, choosing an amount, paying by card.
-CTA: ""Every project is AI-reviewed. Browse Quikfund AI.""","169","active"
+CTA: ""Every project is AI-reviewed. Browse FundFast AI.""","169","active"
 "YouTube Ads","headline","Discover Projects to Back","25","paused"
 "YouTube Ads","headline","Back Ideas You Believe In","25","active"
 "YouTube Ads","headline","Every Project Is AI-Reviewed","28","active"
@@ -81,7 +81,7 @@ CTA: ""Every project is AI-reviewed. Browse Quikfund AI.""","169","active"
 "YouTube Ads","headline","Pay by Credit or Debit Card","27","active"
 "YouTube Ads","video_script","HOOK (0-3s): ""Want to see what people are building right now?""
 BODY: Quick scroll through live project cards with progress bars.
-CTA: ""Find one to back on Quikfund AI.""","168","active"
+CTA: ""Find one to back on FundFast AI.""","168","active"
 "YouTube Ads","video_script","HOOK (0-3s): ""Back an idea in under a minute.""
 BODY: Show opening a project, choosing an amount, paying by card.
-CTA: ""Every project is AI-reviewed. Browse Quikfund AI.""","169","active"
+CTA: ""Every project is AI-reviewed. Browse FundFast AI.""","169","active"

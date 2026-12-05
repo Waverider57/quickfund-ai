@@ -203,11 +203,11 @@ const isPlatform = (campaign) => campaign.kind === "platform";
 // attributed in analytics once real ad accounts are connected.
 function campaignUrl(campaign) {
   if (!isPlatform(campaign)) return `${BASE_URL}/#/project/${campaign.project_id}`;
-  return `${BASE_URL}/?utm_source=quickfund_agents&utm_campaign=platform_${campaign.audience}${AUDIENCES[campaign.audience].path}`;
+  return `${BASE_URL}/?utm_source=fundfast_agents&utm_campaign=platform_${campaign.audience}${AUDIENCES[campaign.audience].path}`;
 }
 
 function campaignName(campaign) {
-  if (isPlatform(campaign)) return `Quikfund AI → ${campaign.audience}`;
+  if (isPlatform(campaign)) return `FundFast AI → ${campaign.audience}`;
   const p = db.prepare("SELECT title FROM projects WHERE id = ?").get(campaign.project_id);
   return p?.title?.slice(0, 40) || `Project #${campaign.project_id}`;
 }

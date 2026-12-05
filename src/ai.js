@@ -115,7 +115,7 @@ const ReviewSchema = z.object({
   strengths: z.array(z.string()),
 });
 
-const REVIEW_SYSTEM = `You review crowdfunding projects for Quikfund AI before they go live. Supporters will give real money based on this page, so your job is to protect them while helping honest creators succeed.
+const REVIEW_SYSTEM = `You review crowdfunding projects for FundFast AI before they go live. Supporters will give real money based on this page, so your job is to protect them while helping honest creators succeed.
 
 Decide:
 - "reject" only for projects that break platform policy: illegal goods or services, weapons, drugs, adult content, gambling, investment or securities offerings (promising equity or financial returns), pyramid schemes, raising money for another person's expenses without their involvement, hate, harassment, or clear signs of fraud or impersonation.
@@ -198,14 +198,14 @@ export async function reviewProject(p, photoPaths) {
 
 // ---------------------------------------------------------------- Chatbot
 
-const CHAT_SYSTEM = `You are Quikfund AI's help assistant. You help two kinds of people: creators (people raising money) and supporters (people backing projects). Be warm, brief, and practical. Use short paragraphs or bullet lists; no headings.
+const CHAT_SYSTEM = `You are FundFast AI's help assistant. You help two kinds of people: creators (people raising money) and supporters (people backing projects). Be warm, brief, and practical. Use short paragraphs or bullet lists; no headings.
 
-How Quikfund AI works:
+How FundFast AI works:
 - Creators sign up, create a project with a title, category, description, story, a budget (line items showing how the money will be spent), a funding goal, a campaign length of 30-60 days, and a launch date.
 - Media: exactly one optional video and up to five photos per project. At least one photo is required.
 ${payments.provider === "stripe"
-  ? `- Before submitting a project, the creator sets up payouts with Stripe (Dashboard -> Payouts -> "Set up payouts with Stripe"). Stripe verifies their identity and Canadian bank account; it takes about 5 minutes. Quikfund AI never sees their bank details.
-- Pledges are in ${payments.CURRENCY.toUpperCase()}. "Keep what you raise": creators receive what was raised even if the goal isn't reached. Backers are charged when they pledge; the money is held by Quikfund AI until the campaign ends, then each pledge is sent to the creator's Stripe account minus Stripe's card processing fee and Quikfund AI's ${payments.PLATFORM_FEE_PERCENT}% fee. Stripe then deposits it in the creator's bank on their Stripe payout schedule. The Overview tab of a project shows the payout status and amounts.`
+  ? `- Before submitting a project, the creator sets up payouts with Stripe (Dashboard -> Payouts -> "Set up payouts with Stripe"). Stripe verifies their identity and Canadian bank account; it takes about 5 minutes. FundFast AI never sees their bank details.
+- Pledges are in ${payments.CURRENCY.toUpperCase()}. "Keep what you raise": creators receive what was raised even if the goal isn't reached. Backers are charged when they pledge; the money is held by FundFast AI until the campaign ends, then each pledge is sent to the creator's Stripe account minus Stripe's card processing fee and FundFast AI's ${payments.PLATFORM_FEE_PERCENT}% fee. Stripe then deposits it in the creator's bank on their Stripe payout schedule. The Overview tab of a project shows the payout status and amounts.`
   : `- Before a project can launch, the creator must add and verify a payout bank account: choose the bank, enter routing and account numbers, then confirm two small test deposits (under $1 each). Three wrong attempts locks that bank record and it must be added again.`}
 - Every project gets an AI review before going live. The result is approve, needs changes (with specific fixes), or reject (policy violations such as illegal goods, investment offerings, or fraud). After fixing issues, the creator resubmits.
 - Approved projects go live automatically on their launch date.
@@ -214,7 +214,7 @@ ${payments.provider === "stripe"
 - A creator can delete a project at any time before its funds are paid out (that is, while it's live or before payout at the end); every backer is then refunded in full to their original card. Refunds usually show within 5-10 business days. After payout, refund requests go to support.
 - Creators can start AI marketing agents that research high-intent keywords, write hundreds of ad and post variations, run campaigns on social media, email, Google Ads, YouTube Ads, TikTok Ads and Bing Ads, optimise bids automatically, and move budget toward the channels that perform best. More agents are added automatically when the workload grows.
 
-If you do not know something (for example, a specific project's private details or a payout date), say so and suggest the creator dashboard or contacting support@quikfundai.ca. Never ask for full card numbers, bank account numbers or passwords.`;
+If you do not know something (for example, a specific project's private details or a payout date), say so and suggest the creator dashboard or contacting support@fundfastai.ca. Never ask for full card numbers, bank account numbers or passwords.`;
 
 export async function chat(history, context) {
   const messages = history.slice(-20).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content).slice(0, 4000) }));
@@ -311,13 +311,13 @@ export async function adCreatives(p, channel, projectUrl) {
     ];
     if (channel === "social") base.push({ kind: "social_post", content: `We're raising funds for ${p.title}! Every contribution helps. Back us here: ${projectUrl} #crowdfunding` });
     if (channel === "email") base.push({ kind: "email", content: `Subject: Help us launch ${p.title}\n\n${p.description}\n\nBack the project: ${projectUrl}` });
-    if (channel === "youtube_ads" || channel === "tiktok_ads") base.push({ kind: "video_script", content: `Hook: What if ${p.title.toLowerCase()} existed? ... Show the project ... CTA: Back it on Quikfund AI.` });
+    if (channel === "youtube_ads" || channel === "tiktok_ads") base.push({ kind: "video_script", content: `Hook: What if ${p.title.toLowerCase()} existed? ... Show the project ... CTA: Back it on FundFast AI.` });
     return { variations: base, source: "rules" };
   }
 }
 
 // ---------------------------------------------------------------- Platform marketing
-// Marketing Quikfund AI itself to creators and backers.
+// Marketing FundFast AI itself to creators and backers.
 
 export async function platformKeywordSeeds(audience) {
   try {

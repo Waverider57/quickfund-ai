@@ -1,4 +1,4 @@
-// Quikfund AI single-page front end (no build step).
+// FundFast AI single-page front end (no build step).
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $("#app");
 let config = null;
@@ -555,7 +555,7 @@ function budgetRow(b) {
 function reviewBlock(p) {
   const r = p.review;
   if (!r) return `<p class="notice" style="margin-top:1rem">When you're ready, submit for AI review. The AI checks your story, budget, goal and photos and either approves the project or tells you exactly what to change.</p>`;
-  const label = { approve: "Approved", needs_changes: "Changes needed", reject: "Not allowed on Quikfund AI" }[r.decision];
+  const label = { approve: "Approved", needs_changes: "Changes needed", reject: "Not allowed on FundFast AI" }[r.decision];
   return `
     <section class="card" style="margin-top:1rem">
       <div class="row"><h2 style="margin:0">AI review</h2><span class="pill ${r.decision}">${label}</span><span class="muted small">Score ${Math.round(r.score)}/100 · ${fmtDate(p.reviewedAt)}</span></div>
@@ -645,7 +645,7 @@ function payoutCard(p) {
   const s = p.payout;
   if (!s || (!s.grossCents && !s.otherModeCount)) return "";
   const status = {
-    held: ["Held until your campaign ends", "Pledges are kept safe in Quikfund AI's Stripe account while your campaign runs, so backers can be refunded if the project is deleted."],
+    held: ["Held until your campaign ends", "Pledges are kept safe in FundFast AI's Stripe account while your campaign runs, so backers can be refunded if the project is deleted."],
     processing: ["Sending to Stripe", "Your campaign has ended. Payouts are being sent to your Stripe account."],
     waiting: ["Waiting on you", esc(s.lastError || "Finish your payout setup to receive your funds.")],
     paid: ["Paid", "Every pledge has been sent to your Stripe account. Stripe deposits it in your bank on your payout schedule."],
@@ -659,11 +659,11 @@ function payoutCard(p) {
     <div class="table-wrap"><table style="max-width:520px"><tbody>
       ${row("Pledges", s.grossCents)}
       ${row("Stripe card processing", -s.stripeFeesCents, s.stripeFeesKnown ? "" : "(some fees not known yet)")}
-      ${row(`Quikfund AI fee (${s.feePercent}%)`, -s.platformFeeCents)}
+      ${row(`FundFast AI fee (${s.feePercent}%)`, -s.platformFeeCents)}
       <tr><td><strong>${s.status === "paid" ? "Paid to you" : "You'll receive (estimate)"}</strong></td><td class="num"><strong>${money(s.status === "paid" ? s.paidCents : s.estimatedNetCents, 2)}</strong></td></tr>
       ${s.paidCount && s.status !== "paid" ? row("Already sent", s.paidCents) : ""}
     </tbody></table></div>
-    <p class="small muted" style="margin:.5rem 0 0">Amounts in ${esc(s.currency.toUpperCase())}.${s.otherModeCount ? ` ${s.otherModeCount} test pledge(s) made before real payments were turned on aren't included.` : ""}</p>
+    <p class="small muted" style="margin:.5rem 0 0">Amounts in ${esc(s.currency.toUpperCase())}.${s.otherModeCount ? ` ${s.otherModeCount} pledge(s) made through an earlier payment setup (demo mode or a previous Stripe account) aren't included.` : ""}</p>
   </section>`;
 }
 
@@ -673,7 +673,7 @@ async function renderPayoutSetup(el, { compact = false, flash = "" } = {}) {
   let a;
   try { a = await api("/api/payouts/account"); }
   catch (e) { el.innerHTML = `<p class="notice error">${esc(e.message)}</p>`; return; }
-  const fees = `When your campaign ends, each pledge is sent to you minus Stripe's card processing fee and Quikfund AI's ${a.feePercent}% fee. Stripe then deposits it in your bank account in ${esc(a.currency.toUpperCase())}.`;
+  const fees = `When your campaign ends, each pledge is sent to you minus Stripe's card processing fee and FundFast AI's ${a.feePercent}% fee. Stripe then deposits it in your bank account in ${esc(a.currency.toUpperCase())}.`;
   const state = a.ready
     ? `<p class="notice" style="margin:0 0 .8rem">✓ Payouts are set up. You're ready to receive funds.</p>`
     : a.connected
@@ -952,10 +952,10 @@ const PLATFORM_AUDIENCES = {
 
 async function pageAdmin(tab = "creators") {
   if (!config.user) return requireLogin();
-  if (!config.user.isAdmin) { app.innerHTML = `<div class="card"><h1>Admins only</h1><p>Platform marketing is available to Quikfund AI admins.</p></div>`; return; }
+  if (!config.user.isAdmin) { app.innerHTML = `<div class="card"><h1>Admins only</h1><p>Platform marketing is available to FundFast AI admins.</p></div>`; return; }
   if (!PLATFORM_AUDIENCES[tab] && tab !== "agents") tab = "creators";
   app.innerHTML = `
-    <div class="row"><h1 style="margin:0">Market Quikfund AI</h1></div>
+    <div class="row"><h1 style="margin:0">Market FundFast AI</h1></div>
     <p class="muted">These campaigns advertise the platform itself. They share the same AI agent pool as creators' project campaigns, so agents scale out across both.</p>
     <nav class="tabs">${[...Object.entries(PLATFORM_AUDIENCES).map(([k, a]) => [k, `${a.label} campaign`]), ["agents", "Agents"]].map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "active" : ""}">${l}</button>`).join("")}</nav>
     <div id="tab"></div>`;
@@ -973,7 +973,7 @@ async function platformCampaignTab(el, audience) {
   if (c) return renderCampaign(el, c, { base, unit: a.unit, units: a.units, valueLabel: "estimated value", reload: () => platformCampaignTab(el, audience) });
   el.innerHTML = `
     <form class="card stack" id="camp-form" style="max-width:640px">
-      <h2>Market Quikfund AI to ${a.label.toLowerCase()}</h2>
+      <h2>Market FundFast AI to ${a.label.toLowerCase()}</h2>
       <p class="muted">${a.blurb} Agents research keywords, write ad and post variations, optimize bids and move budget to the channels that work best.</p>
       <p class="notice warn small">Ad channels run in <strong>simulation mode</strong> until ad accounts are connected: no ad money is spent. Use the CSV exports to load the keywords and copy into your real ad accounts.</p>
       <fieldset class="field" style="border:0;padding:0"><legend style="font-weight:600;margin-bottom:.4rem">Channels</legend>
@@ -1061,7 +1061,7 @@ function initChat() {
   const setOpen = (open) => {
     panel.classList.toggle("open", open); toggle.setAttribute("aria-expanded", open);
     if (open) {
-      if (!chatHistory.length) chatAppend("assistant", "Hi! I'm the Quikfund AI assistant. I can help you create a project, understand the AI review, verify your bank, back a project, or get refunds. What can I help with?");
+      if (!chatHistory.length) chatAppend("assistant", "Hi! I'm the FundFast AI assistant. I can help you create a project, understand the AI review, verify your bank, back a project, or get refunds. What can I help with?");
       $("#chat-input").focus();
     }
   };

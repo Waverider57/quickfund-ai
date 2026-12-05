@@ -1,9 +1,9 @@
 // Paying creators. Model: "keep what you raise". Backers are charged when they
-// pledge; the money is held in Quikfund AI's Stripe balance while the campaign
+// pledge; the money is held in FundFast AI's Stripe balance while the campaign
 // runs (so deleting a project can still refund everyone), and when the campaign
 // ends each pledge is transferred to the creator's Stripe Connect account:
 //
-//   creator receives = pledge − Stripe's processing fee − Quikfund's fee (PLATFORM_FEE_PERCENT)
+//   creator receives = pledge − Stripe's processing fee − FundFast's fee (PLATFORM_FEE_PERCENT)
 //
 // Stripe then pays the creator's bank on their payout schedule.
 import { db } from "./db.js";
@@ -21,7 +21,14 @@ export function splitPledge(amountCents, stripeFeeCents, feePercent = payments.P
 export async function refreshCreatorAccount(userId) {
   const u = db.prepare("SELECT id, stripe_account_id FROM users WHERE id = ?").get(userId);
   if (!u?.stripe_account_id) return null;
-  const status = await payments.accountStatus(u.stripe_account_id);
+  let status;
+  try { status = await payments.accountStatus(u.stripe_account_id); }
+  catch (err) {
+    if (!payments.isMissing(err)) throw err;
+    // The account isn't under the current Stripe keys: ask the creator to set up again.
+    db.prepare("UPDATE users SET stripe_account_id = NULL, payouts_ready = 0, stripe_platform = NULL WHERE id = ?").run(u.id);
+    return null;
+  }
   db.prepare("UPDATE users SET payouts_ready = ?, stripe_checked_at = datetime('now') WHERE id = ?").run(status.ready ? 1 : 0, u.id);
   return status;
 }
@@ -45,6 +52,35 @@ async function creatorReady(project) {
   return { ready: true, accountId: u.stripe_account_id };
 }
 
+// When the site's Stripe keys change to a different Stripe account (or from test
+// to live), creators' connected accounts and earlier charges don't exist under the
+// new keys. Creators are asked to set up payouts again, and pledges paid through
+// the old account are set aside (provider "stripe_other") instead of failing.
+let synced = null;
+export function syncStripePlatform() {
+  synced ??= (async () => {
+    if (payments.provider !== "stripe") return;
+    const key = await payments.platformKey();
+    let reset = 0, moved = 0;
+    for (const u of db.prepare("SELECT id, stripe_account_id, stripe_platform FROM users WHERE stripe_account_id IS NOT NULL AND (stripe_platform IS NULL OR stripe_platform != ?)").all(key)) {
+      let ours = false;
+      if (!u.stripe_platform) {
+        try { await payments.accountStatus(u.stripe_account_id); ours = true; }
+        catch (err) { if (!payments.isMissing(err)) throw err; }
+      }
+      if (ours) db.prepare("UPDATE users SET stripe_platform = ? WHERE id = ?").run(key, u.id);
+      else { db.prepare("UPDATE users SET stripe_account_id = NULL, payouts_ready = 0, stripe_platform = NULL WHERE id = ?").run(u.id); reset++; }
+    }
+    for (const pl of db.prepare("SELECT id, provider_ref, stripe_platform FROM pledges WHERE provider = 'stripe' AND status = 'succeeded' AND transfer_ref IS NULL AND (stripe_platform IS NULL OR stripe_platform != ?)").all(key)) {
+      const ours = !pl.stripe_platform && await payments.intentExists(pl.provider_ref);
+      if (ours) db.prepare("UPDATE pledges SET stripe_platform = ? WHERE id = ?").run(key, pl.id);
+      else { db.prepare("UPDATE pledges SET provider = 'stripe_other' WHERE id = ?").run(pl.id); moved++; }
+    }
+    if (reset || moved) console.log(`[stripe] Keys belong to a different Stripe account than before: ${reset} creator(s) must set up payouts again, ${moved} earlier pledge(s) set aside.`);
+  })().catch((err) => { synced = null; throw err; });
+  return synced;
+}
+
 let running = false;
 
 // Transfer every unpaid pledge on ended projects. Safe to call repeatedly: each
@@ -54,6 +90,7 @@ export async function processPayouts() {
   running = true;
   const done = { transferred: 0, failed: 0, waiting: 0 };
   try {
+    await syncStripePlatform();
     const projects = db.prepare(`SELECT DISTINCT p.* FROM projects p JOIN pledges pl ON pl.project_id = p.id
       WHERE p.status = 'ended' AND pl.status = 'succeeded' AND pl.transfer_ref IS NULL AND pl.provider = ?`).all(payments.provider);
     for (const project of projects) {

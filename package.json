@@ -1,7 +1,7 @@
 {
-  "name": "quickfundai",
+  "name": "fundfastai",
   "version": "1.0.0",
-  "description": "Quikfund AI crowdfunding platform",
+  "description": "FundFast AI crowdfunding platform",
   "main": "server.js",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
