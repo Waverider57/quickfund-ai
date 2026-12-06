@@ -1,5 +1,6 @@
 // FundFast AI single-page front end (no build step).
-const $ = (sel, root = document) => root.querySelector(sel);
+import { legalPage } from "./legal.js";
+const $ =(sel, root = document) => root.querySelector(sel);
 const app = $("#app");
 let config = null;
 let pollTimer = null;
@@ -223,6 +224,7 @@ async function openPledgeDialog(p) {
           <p class="small muted" style="margin:.5rem 0 0">Demo mode: no charge is made. Try 4242 4242 4242 4242; 4000 0000 0000 0002 is declined.</p>`}
       </fieldset>
       <div id="pledge-error"></div>
+      <p class="small muted" style="margin:0 0 .75rem">Your card is charged now. By pledging you agree to the <a href="#/terms" target="_blank">Terms</a> and <a href="#/refunds" target="_blank">Refund Policy</a>; the creator will see your name and email (<a href="#/privacy" target="_blank">Privacy</a>).</p>
       <div class="row"><button class="btn" value="cancel" formnovalidate>Cancel</button><span class="spacer"></span><button class="btn primary" id="pay-btn" value="default">Pledge</button></div>
     </form>`;
   document.body.append(dlg);
@@ -304,6 +306,7 @@ function pageAuth(mode) {
         <div class="field"><label for="email">Email</label><input id="email" type="email" required autocomplete="email"></div>
         <div class="field"><label for="password">Password</label><input id="password" type="password" minlength="8" required autocomplete="${signup ? "new-password" : "current-password"}"></div>
         <button class="btn primary" style="width:100%">${signup ? "Create account" : "Sign in"}</button>
+        ${signup ? `<p class="small muted" style="margin:.6rem 0 0">By creating an account you agree to the <a href="#/terms">Terms of Service</a> and <a href="#/privacy">Privacy Policy</a>.</p>` : ""}
       </form>
       <p class="small muted" style="margin-top:1rem">${signup ? `Already have an account? <a href="#/login">Sign in</a>` : `New here? <a href="#/signup">Create an account</a>`}</p>
     </div>`;
@@ -1038,6 +1041,9 @@ async function route() {
       case "manage": return await pageManage(parts[1], parts[2]);
       case "admin": return await pageAdmin(parts[1]);
       case "payouts": return await pagePayouts(parts[1]);
+      case "terms": case "refunds": case "privacy":
+        app.innerHTML = legalPage(parts[0], config);
+        return window.scrollTo(0, 0);
       default: app.innerHTML = `<div class="card"><h1>Page not found</h1><a href="#/">Go home</a></div>`;
     }
   } catch (err) {

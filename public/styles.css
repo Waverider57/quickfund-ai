@@ -168,3 +168,13 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .backer-map { height: 420px; border-radius: 10px; overflow: hidden; margin-top: .8rem; border: 1px solid var(--line); z-index: 0; }
 .map-pop { margin: .4rem 0 0; padding-left: 1.1rem; max-height: 180px; overflow: auto; }
 .stat-figure { max-width: 420px; display: flex; flex-direction: column; gap: .35rem; }
+
+/* Footer and legal pages */
+.site-footer { max-width: 1120px; margin: 0 auto; padding: 1.5rem clamp(1rem, 4vw, 2.5rem) 6rem; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; font-size: .88rem; color: var(--muted); }
+.site-footer a { color: var(--muted); }
+.site-footer a:hover { color: var(--ink); }
+main { padding-bottom: 2rem; }
+.legal { max-width: 760px; margin: 0 auto; line-height: 1.6; }
+.legal h2 { font-size: 1.1rem; margin: 1.5rem 0 .4rem; }
+.legal ul { padding-left: 1.2rem; }
+.legal li { margin: .3rem 0; }
