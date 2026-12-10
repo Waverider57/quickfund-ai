@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { db, json, tx } from "./src/db.js";
-import { hashPassword, verifyPassword, createSession, destroySession, sessionCookie, loadUser, requireUser, requireAdmin } from "./src/auth.js";
+import { hashPassword, verifyPassword, createSession, destroySession, sessionCookie, loadUser, requireUser, requireAdmin, createResetToken, resetPassword } from "./src/auth.js";
+import { sendEmail } from "./src/email.js";
 import { displayedGoalCents } from "./src/goal.js";
 import * as payments from "./src/payments.js";
 import { BANKS, addBankAccount, confirmMicroDeposits, publicBankAccount } from "./src/banks.js";
@@ -141,6 +142,30 @@ app.post("/api/auth/login", rateLimit({ windowMs: 60000, max: 10 }), wrap(async 
   const u = db.prepare("SELECT * FROM users WHERE email = ?").get(String(email || "").toLowerCase());
   if (!u || !verifyPassword(String(password || ""), u.password_hash)) throw new HttpError(401, "Email or password is incorrect.");
   res.setHeader("Set-Cookie", sessionCookie(createSession(u.id)));
+  res.json({ ok: true });
+}));
+
+// Always answers the same way, so this can't be used to find out who has an account.
+app.post("/api/auth/forgot", rateLimit({ windowMs: 15 * 60e3, max: 5 }), wrap(async (req, res) => {
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const u = email && db.prepare("SELECT id, name, email FROM users WHERE email = ?").get(email);
+  if (u) {
+    const link = `${siteBase(req)}/#/reset/${createResetToken(u.id)}`;
+    sendEmail({
+      to: u.email,
+      subject: "Reset your FundFast AI password",
+      text: `Hi ${u.name},\n\nSomeone asked to reset the password for your FundFast AI account. To choose a new password, open this link within 60 minutes:\n\n${link}\n\nIf you didn't ask for this, ignore this email. Your password won't change.\n\nFundFast AI`,
+    }).catch((err) => console.error("Password reset email failed:", err.message));
+  }
+  res.json({ ok: true });
+}));
+
+app.post("/api/auth/reset", rateLimit({ windowMs: 15 * 60e3, max: 10 }), wrap(async (req, res) => {
+  const { token, password } = req.body || {};
+  if (String(password || "").length < 8) throw new HttpError(400, "Your new password must be at least 8 characters.");
+  const userId = resetPassword(token, String(password));
+  if (!userId) throw new HttpError(400, "This reset link is invalid or has expired. Please request a new one.");
+  res.setHeader("Set-Cookie", sessionCookie(createSession(userId)));
   res.json({ ok: true });
 }));
 

@@ -27,6 +27,33 @@ export function destroySession(token) {
   db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
 }
 
+// ------------------------------------------------------------ password reset
+
+const RESET_MINUTES = 60;
+const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
+
+// Returns a one-time token for the reset link. Any earlier unused link for the
+// same user stops working.
+export function createResetToken(userId) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const expires = new Date(Date.now() + RESET_MINUTES * 60e3).toISOString();
+  db.prepare("DELETE FROM password_resets WHERE user_id = ? OR expires_at <= ?").run(userId, new Date().toISOString());
+  db.prepare("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha256(token), userId, expires);
+  return token;
+}
+
+// Sets the new password and signs the user out everywhere. Returns the user id,
+// or null if the token is unknown, used or expired.
+export function resetPassword(token, newPassword) {
+  const row = db.prepare("SELECT user_id FROM password_resets WHERE token_hash = ? AND expires_at > ?")
+    .get(sha256(String(token || "")), new Date().toISOString());
+  if (!row) return null;
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(newPassword), row.user_id);
+  db.prepare("DELETE FROM password_resets WHERE user_id = ?").run(row.user_id);
+  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.user_id);
+  return row.user_id;
+}
+
 function readCookie(req, name) {
   const header = req.headers.cookie || "";
   for (const part of header.split(";")) {

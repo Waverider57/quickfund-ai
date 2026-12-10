@@ -203,3 +203,22 @@ test("payout split: creator gets pledge minus Stripe fee and platform fee, never
   assert.equal(splitPledge(30, 31, 5).netCents, 0);
   assert.deepEqual(splitPledge(10000, 0, 0), { platformFeeCents: 0, netCents: 10000 });
 });
+
+test("password reset: token works once, expires, and signs the user out everywhere", async () => {
+  const { db } = await import("../src/db.js");
+  const { hashPassword, verifyPassword, createSession, createResetToken, resetPassword } = await import("../src/auth.js");
+  const id = Number(db.prepare("INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)").run("R", "reset@example.com", hashPassword("oldpassword")).lastInsertRowid);
+  createSession(id);
+  const stale = createResetToken(id);
+  const token = createResetToken(id);
+  assert.equal(resetPassword(stale, "newpassword1"), null, "older link stops working when a new one is issued");
+  assert.equal(resetPassword("not-a-token", "newpassword1"), null);
+  assert.equal(resetPassword(token, "newpassword1"), id);
+  const u = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(id);
+  assert.ok(verifyPassword("newpassword1", u.password_hash));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM sessions WHERE user_id = ?").get(id).n, 0);
+  assert.equal(resetPassword(token, "another-one"), null, "a link can only be used once");
+  const expired = createResetToken(id);
+  db.prepare("UPDATE password_resets SET expires_at = ?").run(new Date(Date.now() - 1000).toISOString());
+  assert.equal(resetPassword(expired, "another-one"), null);
+});

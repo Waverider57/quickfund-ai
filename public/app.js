@@ -305,6 +305,7 @@ function pageAuth(mode) {
         ${signup ? `<div class="field"><label for="name">Name</label><input id="name" required autocomplete="name"></div>` : ""}
         <div class="field"><label for="email">Email</label><input id="email" type="email" required autocomplete="email"></div>
         <div class="field"><label for="password">Password</label><input id="password" type="password" minlength="8" required autocomplete="${signup ? "new-password" : "current-password"}"></div>
+        ${signup ? "" : `<p class="small" style="margin:-.4rem 0 .8rem;text-align:right"><a href="#/forgot">Forgot password?</a></p>`}
         <button class="btn primary" style="width:100%">${signup ? "Create account" : "Sign in"}</button>
         ${signup ? `<p class="small muted" style="margin:.6rem 0 0">By creating an account you agree to the <a href="#/terms">Terms of Service</a> and <a href="#/privacy">Privacy Policy</a>.</p>` : ""}
       </form>
@@ -317,6 +318,53 @@ function pageAuth(mode) {
       await loadConfig();
       location.hash = sessionStorage.getItem("afterLogin") || "#/dashboard";
       sessionStorage.removeItem("afterLogin");
+    });
+  });
+}
+
+function pageForgot() {
+  app.innerHTML = `
+    <div class="card" style="max-width:420px;margin:2rem auto">
+      <h1>Reset your password</h1>
+      <div id="forgot-body">
+        <p class="muted">Enter the email you signed up with and we'll send you a link to choose a new password.</p>
+        <form id="forgot-form">
+          <div class="field"><label for="email">Email</label><input id="email" type="email" required autocomplete="email"></div>
+          <button class="btn primary" style="width:100%">Send reset link</button>
+        </form>
+      </div>
+      <p class="small muted" style="margin-top:1rem"><a href="#/login">Back to sign in</a></p>
+    </div>`;
+  $("#forgot-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy(e.submitter, async () => {
+      const email = $("#email").value;
+      await api("/api/auth/forgot", { method: "POST", body: { email } });
+      $("#forgot-body").innerHTML = `<p>If an account exists for <strong>${esc(email)}</strong>, a reset link is on its way. It works for 60 minutes.</p>
+        <p class="small muted">Not there after a few minutes? Check your junk or spam folder, or email <a href="mailto:support@fundfastai.ca">support@fundfastai.ca</a>.</p>`;
+    });
+  });
+}
+
+function pageReset(token) {
+  app.innerHTML = `
+    <div class="card" style="max-width:420px;margin:2rem auto">
+      <h1>Choose a new password</h1>
+      <form id="reset-form">
+        <div class="field"><label for="password">New password</label><input id="password" type="password" minlength="8" required autocomplete="new-password"></div>
+        <div class="field"><label for="password2">Confirm new password</label><input id="password2" type="password" minlength="8" required autocomplete="new-password"></div>
+        <button class="btn primary" style="width:100%">Save new password</button>
+      </form>
+      <p class="small muted" style="margin-top:1rem">Link expired? <a href="#/forgot">Request a new one</a></p>
+    </div>`;
+  $("#reset-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    busy(e.submitter, async () => {
+      if ($("#password").value !== $("#password2").value) throw new Error("The two passwords don't match.");
+      await api("/api/auth/reset", { method: "POST", body: { token, password: $("#password").value } });
+      await loadConfig();
+      toast("Password changed. You're signed in.");
+      location.hash = "#/dashboard";
     });
   });
 }
@@ -1035,6 +1083,8 @@ async function route() {
       case "project": return await pageProject(parts[1]);
       case "login": return pageAuth("login");
       case "signup": return pageAuth("signup");
+      case "forgot": return pageForgot();
+      case "reset": return pageReset(parts[1]);
       case "dashboard": return await pageDashboard();
       case "new": return await pageNew();
       case "edit": return await pageEdit(parts[1]);
