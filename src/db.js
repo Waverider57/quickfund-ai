@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS pledges (
   card_funding TEXT,                           -- credit | debit
   provider TEXT NOT NULL,
   provider_ref TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'succeeded',    -- succeeded | refunded
+  status TEXT NOT NULL DEFAULT 'succeeded',    -- succeeded | refunded | refund_elsewhere (paid via a previous Stripe account)
   refund_ref TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   refunded_at TEXT

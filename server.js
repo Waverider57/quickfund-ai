@@ -385,8 +385,16 @@ app.delete("/api/projects/:id", requireUser, wrap(async (req, res) => {
   }
   const pledges = db.prepare("SELECT * FROM pledges WHERE project_id = ? AND status = 'succeeded'").all(p.id);
   const failures = [];
-  let refunded = 0;
+  let refunded = 0, elsewhere = 0;
   for (const pl of pledges) {
+    // Paid through a previous Stripe account (or a sandbox): these keys can't refund
+    // it, so it mustn't block deletion. It's marked so it can be refunded from that
+    // account's dashboard; sandbox pledges were never real money.
+    if (pl.provider === "stripe_other") {
+      db.prepare("UPDATE pledges SET status = 'refund_elsewhere' WHERE id = ?").run(pl.id);
+      elsewhere++;
+      continue;
+    }
     try {
       const ref = await payments.refund(pl);
       db.prepare("UPDATE pledges SET status = 'refunded', refund_ref = ?, refunded_at = datetime('now') WHERE id = ?").run(ref, pl.id);
@@ -403,7 +411,7 @@ app.delete("/api/projects/:id", requireUser, wrap(async (req, res) => {
     db.prepare("UPDATE campaigns SET status = 'stopped' WHERE project_id = ?").run(p.id);
     saveFields(p.id, {}, { status: "deleted" });
   });
-  res.json({ ok: true, refundedCents: refunded, refundCount: pledges.length });
+  res.json({ ok: true, refundedCents: refunded, refundCount: pledges.length - elsewhere, elsewhereCount: elsewhere });
 }));
 
 // ------------------------------------------------------------------ pledges

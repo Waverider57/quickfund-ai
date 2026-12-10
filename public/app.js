@@ -685,7 +685,8 @@ function manageOverview(el, p) {
     if (typed !== "DELETE") return;
     busy(e.currentTarget, async () => {
       const r = await api(`/api/projects/${p.id}`, { method: "DELETE" });
-      toast(`Project deleted. ${r.refundCount} pledge(s) refunded (${money(r.refundedCents)}).`, 6000);
+      const elsewhere = r.elsewhereCount ? ` ${r.elsewhereCount} pledge(s) were paid through a previous Stripe account or a test sandbox and weren't refunded here. Test pledges need no refund; refund any real ones from that account's Stripe dashboard.` : "";
+      toast(`Project deleted. ${r.refundCount} pledge(s) refunded (${money(r.refundedCents)}).${elsewhere}`, elsewhere ? 12000 : 6000);
       location.hash = "#/dashboard";
     });
   });
