@@ -13,16 +13,51 @@ const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
 const toDate = (v) => new Date(/^\d{4}-\d{2}-\d{2} \d/.test(v) ? v.replace(" ", "T") + "Z" : v);
 const fmtDate = (iso) => (iso ? toDate(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—");
 const todayStr = () => new Date().toLocaleDateString("en-CA");
+const tomorrowStr = () => { const d = new Date(); d.setDate(d.getDate() + 1); return d.toLocaleDateString("en-CA"); };
 const cur = () => (config?.currency || "cad").toUpperCase();
+
+// While a new version deploys, the host answers 502/503/504 (or the connection
+// drops) for up to a minute. Our own errors always carry a JSON message, so a
+// bare gateway error means "restarting", not "broken".
+const UPDATING_MSG = "FundFast AI is updating. This takes about a minute.";
+class UpdatingError extends Error { constructor() { super(UPDATING_MSG); this.updating = true; } }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function updatingNotice(show) {
+  let n = document.getElementById("updating-notice");
+  if (!show) { n?.remove(); return; }
+  if (n) return;
+  n = document.createElement("div");
+  n.id = "updating-notice"; n.className = "toast"; n.role = "status";
+  n.textContent = "FundFast AI is updating. Reconnecting…";
+  document.body.append(n);
+}
 
 async function api(path, opts = {}) {
   const init = { method: opts.method || "GET", headers: {} };
   if (opts.body instanceof FormData) init.body = opts.body;
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers["Content-Type"] = "application/json"; }
-  const res = await fetch(path, init);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
+  // Only reads are retried. Anything that changes data (a pledge, a save) is
+  // never repeated automatically, so nothing can happen twice.
+  const retry = init.method === "GET";
+  const deadline = Date.now() + 90e3;
+  for (let wait = 2000; ; wait = Math.min(wait * 1.5, 8000)) {
+    let res = null, data = {};
+    try {
+      res = await fetch(path, init);
+      data = await res.json().catch(() => ({}));
+    } catch { /* network dropped: treat like a gateway error */ }
+    const restarting = !res || ([502, 503, 504].includes(res.status) && !data.error);
+    if (!restarting) {
+      updatingNotice(false);
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      return data;
+    }
+    if (!retry) { updatingNotice(false); throw new Error("FundFast AI is updating. In a minute, reload the page to check whether your last step went through, and try again if it didn't."); }
+    if (Date.now() + wait > deadline) { updatingNotice(false); throw new UpdatingError(); }
+    updatingNotice(true);
+    await sleep(wait);
+  }
 }
 
 function toast(msg, ms = 3500) {
@@ -564,7 +599,7 @@ async function pageEdit(id) {
           <div class="row" style="gap:.6rem;align-items:center;flex-wrap:nowrap">
             <input id="duration" type="number" min="30" max="60" step="1" inputmode="numeric" value="${p.durationDays}" style="width:6rem">
             <span class="muted">days (30 to 60)</span></div></div>
-        <div class="field"><label for="launch">Launch date</label><input id="launch" type="date" min="${todayStr()}" value="${esc(p.launchDate || "")}" style="max-width:220px">
+        <div class="field"><label for="launch">Launch date</label><input id="launch" type="date" min="${todayStr()}" value="${esc(p.launchDate || tomorrowStr())}" style="max-width:220px">
           <p class="hint">Once approved, your project goes live automatically on this date.</p></div>
       </section>
 
@@ -1170,6 +1205,14 @@ async function route() {
     }
   } catch (err) {
     if (/sign in/i.test(err.message)) { requireLogin(); return; }
+    if (err.updating) {
+      // Still restarting after the automatic retries: keep trying in the background.
+      const hash = location.hash;
+      app.innerHTML = `<div class="card"><h1>Just a moment</h1><p>${esc(UPDATING_MSG)} This page will reload by itself.</p><button class="btn" id="retry-now">Try now</button></div>`;
+      $("#retry-now").addEventListener("click", () => route());
+      setTimeout(() => { if (location.hash === hash && document.getElementById("retry-now")) route(); }, 15000);
+      return;
+    }
     app.innerHTML = `<div class="card"><h1>Something went wrong</h1><p>${esc(err.message)}</p><a href="#/">Go home</a></div>`;
   }
 }
@@ -1217,7 +1260,12 @@ function initChat() {
 // ------------------------------------------------------------------ boot
 
 (async () => {
-  await loadConfig();
+  try { await loadConfig(); }
+  catch (err) {
+    app.innerHTML = `<div class="card"><h1>Just a moment</h1><p>${esc(err.updating ? UPDATING_MSG : err.message)} This page will reload by itself.</p></div>`;
+    setTimeout(() => location.reload(), 15000);
+    return;
+  }
   initChat();
   window.addEventListener("hashchange", route);
   route();

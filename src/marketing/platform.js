@@ -16,9 +16,10 @@ const FACTS = `- FundFast AI is a crowdfunding website.
 - Creators set up a project page with a description, their story, 1 video and up to 5 photos, and a budget showing how the money will be spent.
 - Creators choose their funding goal, a campaign length of 30 to 60 days, and a launch date.
 - An AI reviews every project before it goes live and tells the creator what to fix.
-- Creators must add and verify a bank account before submitting a project.
-- Built-in AI marketing agents can run a creator's ads on Google, Bing, YouTube, TikTok, social media and email: they research keywords, write ad variations, adjust bids and move budget to the best channels. The creator sets the ad budget.
+- Creators set up payouts through Stripe, which verifies their identity and bank account, before submitting a project. When the campaign ends, the money raised is paid out to the creator.
+- Built-in AI marketing tools research keywords for a project and write ad headlines, ad descriptions, social media posts, emails and video scripts for Google, Bing, YouTube, TikTok, social media and email.
 - Supporters pay by credit or debit card and can pledge anonymously.
+- Creators can sign in with a fingerprint, face or device PIN.
 - If a creator deletes their project, every backer is refunded to the card they used.
 - Creators can contribute to their own project.
 - An AI assistant answers questions from creators and supporters at any time.`;
