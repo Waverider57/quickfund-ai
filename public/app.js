@@ -57,8 +57,7 @@ function renderNav() {
   if (config.paymentProvider === "demo") notes.push("Demo payments: no real money moves (test card 4242 4242 4242 4242)");
   else if (config.stripeTestMode) notes.push("Stripe test mode: no real charges (test card 4242 4242 4242 4242)");
   if (!config.ai.enabled) notes.push("AI offline: using rule-based review and FAQ answers");
-  notes.push("Marketing channels run in simulation mode");
-  $("#demo-banner").hidden = false;
+  $("#demo-banner").hidden = notes.length === 0;
   $("#demo-banner").textContent = notes.join(" · ");
 }
 
