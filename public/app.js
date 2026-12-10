@@ -308,17 +308,80 @@ function pageAuth(mode) {
         <button class="btn primary" style="width:100%">${signup ? "Create account" : "Sign in"}</button>
         ${signup ? `<p class="small muted" style="margin:.6rem 0 0">By creating an account you agree to the <a href="#/terms">Terms of Service</a> and <a href="#/privacy">Privacy Policy</a>.</p>` : ""}
       </form>
+      ${!signup && passkeysSupported() ? `<div class="or-divider small muted" style="text-align:center;margin:1rem 0 .6rem">or</div>
+        <button class="btn" id="passkey-btn" style="width:100%">Sign in with fingerprint or face</button>` : ""}
       <p class="small muted" style="margin-top:1rem">${signup ? `Already have an account? <a href="#/login">Sign in</a>` : `New here? <a href="#/signup">Create an account</a>`}</p>
     </div>`;
+  const afterSignIn = async () => {
+    await loadConfig();
+    location.hash = sessionStorage.getItem("afterLogin") || "#/dashboard";
+    sessionStorage.removeItem("afterLogin");
+  };
+  $("#passkey-btn")?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    await passkeySignIn();
+    await afterSignIn();
+  }));
   $("#auth-form").addEventListener("submit", (e) => {
     e.preventDefault();
     busy(e.submitter, async () => {
       await api(`/api/auth/${signup ? "signup" : "login"}`, { method: "POST", body: { name: $("#name")?.value, email: $("#email").value, password: $("#password").value } });
-      await loadConfig();
-      location.hash = sessionStorage.getItem("afterLogin") || "#/dashboard";
-      sessionStorage.removeItem("afterLogin");
+      await afterSignIn();
     });
   });
+}
+
+// ---- passkeys (fingerprint / face / device PIN)
+
+const passkeysSupported = () => typeof window.PublicKeyCredential === "function";
+const webauthn = () => import("/vendor/simplewebauthn/index.js");
+
+// Turns the browser's WebAuthn errors into something a person can act on.
+function passkeyMessage(err) {
+  if (err?.name === "NotAllowedError" || err?.name === "AbortError") return "Fingerprint sign-in was cancelled or timed out.";
+  if (err?.name === "InvalidStateError") return "This device is already set up for fingerprint sign-in.";
+  return err?.message || "Fingerprint sign-in didn't work. Please try again.";
+}
+
+async function passkeySignIn() {
+  const { startAuthentication } = await webauthn();
+  const { options, flowId } = await api("/api/auth/passkey/options", { method: "POST", body: {} });
+  let response;
+  try { response = await startAuthentication({ optionsJSON: options }); }
+  catch (err) { throw new Error(passkeyMessage(err)); }
+  await api("/api/auth/passkey/verify", { method: "POST", body: { flowId, response } });
+}
+
+async function renderPasskeys(el) {
+  if (!passkeysSupported()) {
+    el.innerHTML = `<div class="card"><p class="muted" style="margin:0">This browser doesn't support fingerprint sign-in.</p></div>`;
+    return;
+  }
+  const list = await api("/api/passkeys");
+  el.innerHTML = `
+    <div class="card stack">
+      <p style="margin:0">Sign in with your fingerprint, face or device PIN instead of typing your password. Your fingerprint stays on your device; FundFast AI never sees it.</p>
+      ${list.length ? `<ul style="margin:0;padding-left:1.2rem">${list.map((k) => `<li class="row" style="gap:.6rem">
+          <span><strong>${esc(k.name)}</strong> <span class="small muted">added ${fmtDate(k.createdAt)}${k.lastUsedAt ? ` · last used ${fmtDate(k.lastUsedAt)}` : ""}</span></span>
+          <button class="btn small" data-remove-passkey="${esc(k.id)}">Remove</button></li>`).join("")}</ul>` : ""}
+      <div><button class="btn primary" id="add-passkey">${list.length ? "Set up another device" : "Set up fingerprint sign-in"}</button></div>
+    </div>`;
+  $("#add-passkey").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    const { startRegistration } = await webauthn();
+    const { options, flowId } = await api("/api/passkeys/options", { method: "POST", body: {} });
+    let response;
+    try { response = await startRegistration({ optionsJSON: options }); }
+    catch (err) { throw new Error(passkeyMessage(err)); }
+    await api("/api/passkeys", { method: "POST", body: { flowId, response } });
+    toast("Fingerprint sign-in is set up on this device.");
+    renderPasskeys(el);
+  }));
+  el.querySelectorAll("[data-remove-passkey]").forEach((b) => b.addEventListener("click", (e) => {
+    if (!confirm("Remove fingerprint sign-in for this device? You can still sign in with your password.")) return;
+    busy(e.currentTarget, async () => {
+      await api(`/api/passkeys/${encodeURIComponent(b.dataset.removePasskey)}`, { method: "DELETE" });
+      renderPasskeys(el);
+    });
+  }));
 }
 
 function pageForgot() {
@@ -396,7 +459,10 @@ async function pageDashboard() {
           <a class="btn small" href="#/manage/${p.id}">Manage</a></td></tr>`).join("")}</tbody></table></div>`
       : `<div class="card"><p style="margin:0">You haven't created a project yet. <a href="#/new">Start one now.</a></p></div>`}
     <h2 style="margin-top:2rem">${stripeMode ? "Payouts" : "Payout bank accounts"}</h2>
-    <div id="banks"></div>`;
+    <div id="banks"></div>
+    <h2 style="margin-top:2rem">Fingerprint sign-in</h2>
+    <div id="passkeys"></div>`;
+  renderPasskeys($("#passkeys")).catch((err) => { $("#passkeys").innerHTML = `<div class="card"><p class="muted" style="margin:0">${esc(err.message)}</p></div>`; });
   if (stripeMode) renderPayoutSetup($("#banks"));
   else renderBanks($("#banks"), banks, () => pageDashboard());
 }
@@ -494,7 +560,10 @@ async function pageEdit(id) {
 
       <section class="card">
         <h2>Timing</h2>
-        <div class="field"><label for="duration">Campaign length: <span id="duration-out">${p.durationDays}</span> days</label><input id="duration" type="range" min="30" max="60" value="${p.durationDays}"></div>
+        <div class="field"><label for="duration">Campaign length</label>
+          <div class="row" style="gap:.6rem;align-items:center;flex-wrap:nowrap">
+            <input id="duration" type="number" min="30" max="60" step="1" inputmode="numeric" value="${p.durationDays}" style="width:6rem">
+            <span class="muted">days (30 to 60)</span></div></div>
         <div class="field"><label for="launch">Launch date</label><input id="launch" type="date" min="${todayStr()}" value="${esc(p.launchDate || "")}" style="max-width:220px">
           <p class="hint">Once approved, your project goes live automatically on this date.</p></div>
       </section>
@@ -527,7 +596,10 @@ async function pageEdit(id) {
   };
   updateTotals();
   form.addEventListener("input", updateTotals);
-  $("#duration").addEventListener("input", (e) => { $("#duration-out").textContent = e.target.value; });
+  // Leaving the box snaps an out-of-range or blank entry to the nearest allowed length.
+  $("#duration").addEventListener("change", (e) => {
+    e.target.value = Math.min(60, Math.max(30, Math.round(Number(e.target.value) || p.durationDays)));
+  });
   $("#add-item").addEventListener("click", () => { $("#budget-rows").insertAdjacentHTML("beforeend", budgetRow({ item: "", amount: "" })); });
   $("#budget-rows").addEventListener("click", (e) => { if (e.target.matches("[data-rm]")) { e.target.closest(".budget-row").remove(); updateTotals(); } });
 

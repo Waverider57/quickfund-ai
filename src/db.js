@@ -26,6 +26,21 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 -- Only a SHA-256 of each reset token is stored, so a leaked database can't be
 -- used to reset passwords.
+-- Passkeys (fingerprint / face / device PIN sign-in). id is the WebAuthn
+-- credential id (base64url); public_key is the COSE public key.
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  public_key BLOB NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '[]',
+  device_type TEXT,
+  backed_up INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL DEFAULT 'This device',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_used_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS password_resets (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

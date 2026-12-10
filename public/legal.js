@@ -103,6 +103,7 @@ export function legalPage(kind, config) {
 <h2>What we collect</h2>
 <ul>
   <li><strong>Account:</strong> your name, email address and password (stored only as a secure hash).</li>
+  <li><strong>Fingerprint sign-in (optional):</strong> if you set it up, your device gives us a public key and a device type (for example "iPhone"). Your fingerprint or face never leaves your device and we never receive it.</li>
   <li><strong>Projects:</strong> what creators publish: titles, stories, budgets, photos and videos.</li>
   <li><strong>Pledges:</strong> backer name, email, amount, optional message, whether you chose to appear anonymously, and card brand, last four digits and type (credit or debit). <strong>We never see or store your full card number</strong>; Stripe handles it.</li>
   <li><strong>Payouts:</strong> creators' identity and bank details are collected and stored by Stripe, not by us. We only keep a reference to the creator's Stripe account and whether payouts are ready.</li>

@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import { db, json, tx } from "./src/db.js";
 import { hashPassword, verifyPassword, createSession, destroySession, sessionCookie, loadUser, requireUser, requireAdmin, createResetToken, resetPassword } from "./src/auth.js";
 import { sendEmail } from "./src/email.js";
+import * as passkeys from "./src/passkeys.js";
 import { displayedGoalCents } from "./src/goal.js";
 import * as payments from "./src/payments.js";
 import { BANKS, addBankAccount, confirmMicroDeposits, publicBankAccount } from "./src/banks.js";
@@ -32,6 +33,7 @@ app.use(loadUser);
 app.use("/uploads", express.static(UPLOAD_DIR, { fallthrough: false }));
 app.use(express.static(path.resolve("public")));
 // Map library for creator reports, served locally (no third-party script host).
+app.use("/vendor/simplewebauthn", express.static(path.resolve("node_modules/@simplewebauthn/browser/esm"), { fallthrough: false }));
 app.use("/vendor/leaflet", express.static(path.resolve("node_modules/leaflet/dist"), { fallthrough: false }));
 
 // ------------------------------------------------------------------ helpers
@@ -168,6 +170,39 @@ app.post("/api/auth/reset", rateLimit({ windowMs: 15 * 60e3, max: 10 }), wrap(as
   res.setHeader("Set-Cookie", sessionCookie(createSession(userId)));
   res.json({ ok: true });
 }));
+
+// ---- passkeys (fingerprint / face / device PIN)
+
+const passkeyErrors = (fn) => wrap(async (req, res, next) => {
+  try { return await fn(req, res, next); }
+  catch (err) { throw err instanceof passkeys.PasskeyError ? new HttpError(400, err.message) : err; }
+});
+
+app.post("/api/auth/passkey/options", rateLimit({ windowMs: 60000, max: 20 }), passkeyErrors(async (req, res) => {
+  res.json(await passkeys.authenticationOptions(req));
+}));
+
+app.post("/api/auth/passkey/verify", rateLimit({ windowMs: 60000, max: 10 }), passkeyErrors(async (req, res) => {
+  const userId = await passkeys.verifyPasskeyLogin(req, req.body || {});
+  res.setHeader("Set-Cookie", sessionCookie(createSession(userId)));
+  res.json({ ok: true });
+}));
+
+app.get("/api/passkeys", requireUser, (req, res) => res.json(passkeys.listPasskeys(req.user.id)));
+
+app.post("/api/passkeys/options", requireUser, rateLimit({ windowMs: 60000, max: 10 }), passkeyErrors(async (req, res) => {
+  res.json(await passkeys.registrationOptions(req));
+}));
+
+app.post("/api/passkeys", requireUser, rateLimit({ windowMs: 60000, max: 10 }), passkeyErrors(async (req, res) => {
+  await passkeys.registerPasskey(req, req.body || {});
+  res.json(passkeys.listPasskeys(req.user.id));
+}));
+
+app.delete("/api/passkeys/:id", requireUser, (req, res) => {
+  if (!passkeys.removePasskey(req.user.id, req.params.id)) throw new HttpError(404, "Passkey not found.");
+  res.json(passkeys.listPasskeys(req.user.id));
+});
 
 app.post("/api/auth/logout", (req, res) => {
   if (req.sessionToken) destroySession(req.sessionToken);
