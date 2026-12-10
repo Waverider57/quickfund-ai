@@ -3,8 +3,8 @@
 //
 // Fill these in before going live:
 export const LEGAL = {
-  operator: "FundFast AI",             // legal name of the business that runs the site (e.g. "1234567 Ontario Inc.")
-  province: "Ontario",                 // province whose laws govern the Terms
+  operator: "FundFast AI",             // legal name of the business that runs the site (e.g. "1234567 Alberta Ltd.")
+  province: "Alberta",                 // province whose laws govern the Terms
   supportEmail: "support@fundfastai.ca",
   updated: "December 6, 2026",
 };
