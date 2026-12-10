@@ -7,6 +7,7 @@ import { db, json, tx } from "./src/db.js";
 import { hashPassword, verifyPassword, createSession, destroySession, sessionCookie, loadUser, requireUser, requireAdmin, createResetToken, resetPassword } from "./src/auth.js";
 import { sendEmail } from "./src/email.js";
 import * as passkeys from "./src/passkeys.js";
+import * as marketingFee from "./src/marketingFee.js";
 import { displayedGoalCents } from "./src/goal.js";
 import * as payments from "./src/payments.js";
 import { BANKS, addBankAccount, confirmMicroDeposits, publicBankAccount } from "./src/banks.js";
@@ -123,6 +124,7 @@ app.get("/api/config", (req, res) => {
     banks: BANKS.map(({ id, name }) => ({ id, name })),
     channels: Object.fromEntries(Object.entries(CHANNELS).map(([k, v]) => [k, v.name])),
     marketingMode: channelMode(),
+    marketingPackages: { enabled: marketingFee.enabled(), minCents: marketingFee.feeCents(), days: marketingFee.packageDays(), adSpendPercent: marketingFee.adSpendPercent() },
     user: req.user || null,
   });
 });
@@ -408,8 +410,14 @@ app.post("/api/projects/:id/submit", requireUser, rateLimit({ windowMs: 3600e3, 
   }
   const status = review.decision === "approve" ? "scheduled" : "needs_changes";
   saveFields(p.id, {}, { status, review: JSON.stringify(review), reviewed_at: new Date().toISOString() });
+  // A rejected project gets its marketing packages back in full.
+  let marketingRefundedCents = 0;
+  if (review.decision === "reject") {
+    try { marketingRefundedCents = await marketingFee.refundAll(p.id, "project rejected in AI review"); }
+    catch (err) { console.error(`[marketing] Refund after rejection failed for project ${p.id}: ${err.message}`); }
+  }
   launchDueProjects();
-  res.json(publicView(getProject(p.id), { owner: true }));
+  res.json({ ...publicView(getProject(p.id), { owner: true }), marketingRefundedCents });
 }));
 
 // Delete a project: every successful pledge is refunded to the original card.
@@ -442,11 +450,17 @@ app.delete("/api/projects/:id", requireUser, wrap(async (req, res) => {
     // Keep the project live so nobody is left without a refund path; creator can retry.
     throw new HttpError(502, `${failures.length} refund(s) failed; the project was not deleted. Please try again. (${failures[0].error})`);
   }
+  // Deleted before launch: marketing packages are refunded in full.
+  let marketingRefundedCents = 0;
+  if (!["live", "ended"].includes(p.status)) {
+    try { marketingRefundedCents = await marketingFee.refundAll(p.id, "project deleted before launch"); }
+    catch (err) { throw new HttpError(502, `Your marketing package couldn't be refunded, so the project was not deleted. Please try again. (${err.message})`); }
+  }
   tx(() => {
     db.prepare("UPDATE campaigns SET status = 'stopped' WHERE project_id = ?").run(p.id);
     saveFields(p.id, {}, { status: "deleted" });
   });
-  res.json({ ok: true, refundedCents: refunded, refundCount: pledges.length - elsewhere, elsewhereCount: elsewhere });
+  res.json({ ok: true, refundedCents: refunded, refundCount: pledges.length - elsewhere, elsewhereCount: elsewhere, marketingRefundedCents });
 }));
 
 // ------------------------------------------------------------------ pledges
@@ -714,7 +728,13 @@ function sendCampaignExport(res, c, type, filename) {
 app.post("/api/projects/:id/campaign", requireUser, (req, res) => {
   const p = ownProject(req);
   if (!["live", "scheduled"].includes(p.status)) throw new HttpError(400, "Marketing can start once your project is approved.");
-  const s = campaignSettings(req.body);
+  if (!marketingFee.unlocked(p.id)) throw new HttpError(402, "Buy an AI marketing package for this project first.");
+  // Projects are marketed on every available platform.
+  const body = { ...req.body, channels: ALL_CHANNELS };
+  // With paid packages the package sets the budget, spread evenly over its days.
+  if (marketingFee.enabled()) body.dailyBudget = Math.max(5, marketingFee.dailyBudgetCents(p.id) / 100);
+  const s = campaignSettings(body);
+  if (marketingFee.enabled()) s.daily = marketingFee.dailyBudgetCents(p.id);
   const existing = db.prepare("SELECT id FROM campaigns WHERE project_id = ?").get(p.id);
   saveCampaign(existing, s, (allocation) => db.prepare("INSERT INTO campaigns (kind, project_id, daily_budget_cents, target_cpa_cents, channels, allocation) VALUES ('project', ?, ?, ?, ?, ?)")
     .run(p.id, s.daily, s.cpa, JSON.stringify(s.channels), allocation));
@@ -725,7 +745,8 @@ app.patch("/api/projects/:id/campaign", requireUser, (req, res) => {
   const p = ownProject(req);
   const status = req.body?.status;
   if (!["running", "paused"].includes(status)) throw new HttpError(400, "Status must be running or paused.");
-  db.prepare("UPDATE campaigns SET status = ? WHERE project_id = ?").run(status, p.id);
+  if (status === "running" && !marketingFee.unlocked(p.id)) throw new HttpError(402, "Your marketing package has ended. Buy another package to keep marketing.");
+  db.prepare("UPDATE campaigns SET status = ? WHERE project_id = ? AND status != 'stopped'").run(status, p.id);
   res.json({ ok: true });
 });
 
@@ -742,6 +763,62 @@ app.get("/api/projects/:id/campaign/export/:type", requireUser, (req, res) => {
   if (!c) throw new HttpError(404, "This project has no marketing campaign.");
   sendCampaignExport(res, c, req.params.type, `project-${p.id}`);
 });
+
+// ---- AI marketing packages (paid; switched off until real ads run, see marketingFee.js)
+
+app.get("/api/projects/:id/marketing-package", requireUser, (req, res) => {
+  res.json(marketingFee.status(ownProject(req)));
+});
+
+function packageAmount(req) {
+  const cents = dollarsToCents(req.body?.amount);
+  const err = marketingFee.amountError(cents);
+  if (err) throw new HttpError(400, err);
+  return cents;
+}
+
+app.post("/api/projects/:id/marketing-package/intent", requireUser, rateLimit({ windowMs: 60000, max: 10 }), wrap(async (req, res) => {
+  if (payments.provider !== "stripe") throw new HttpError(400, "Card intents are only used with Stripe.");
+  const p = ownProject(req);
+  const why = marketingFee.canBuy(p);
+  if (why) throw new HttpError(400, why);
+  const amountCents = packageAmount(req);
+  try {
+    res.json(await payments.createFeeIntent({
+      amountCents, projectId: p.id, userId: req.user.id, email: req.user.email, kind: marketingFee.FEE_KIND,
+      description: `FundFast AI marketing package: ${p.title || `project ${p.id}`}`,
+    }));
+  } catch (err) {
+    if (!(err instanceof payments.PaymentError)) throw err;
+    console.error(`[marketing] Stripe couldn't create a package payment for project ${p.id}: ${err.message}`);
+    throw new HttpError(502, "We couldn't start the card payment right now. Your card hasn't been charged. Please try again in a few minutes.");
+  }
+}));
+
+app.post("/api/projects/:id/marketing-package", requireUser, rateLimit({ windowMs: 60000, max: 10 }), wrap(async (req, res) => {
+  const p = ownProject(req);
+  const amountCents = packageAmount(req);
+  let charge;
+  try {
+    charge = payments.provider === "stripe"
+      ? await payments.verifyFeeIntent({ intentId: String(req.body.intentId || ""), amountCents, projectId: p.id, userId: req.user.id, kind: marketingFee.FEE_KIND })
+      : payments.chargeDemoCard(req.body.card || {});
+  } catch (err) {
+    if (err instanceof payments.PaymentError) throw new HttpError(402, err.message);
+    throw err;
+  }
+  if (db.prepare("SELECT 1 FROM marketing_purchases WHERE provider_ref = ?").get(charge.ref)) throw new HttpError(409, "This payment was already recorded.");
+  const stripePlatform = payments.provider === "stripe" ? await payments.platformKey() : null;
+  try {
+    marketingFee.recordPurchase({ project: p, userId: req.user.id, amountCents, charge, stripePlatform });
+  } catch (err) {
+    // Paid but can't be used (e.g. a package was bought in another tab): give the money back.
+    console.error(`[marketing] Package for project ${p.id} not recorded, refunding: ${err.message}`);
+    await payments.refund({ provider: payments.provider, provider_ref: charge.ref }).catch((e) => console.error(`[marketing] Refund failed for ${charge.ref}: ${e.message}`));
+    throw new HttpError(409, `${err.message} Your payment has been refunded.`);
+  }
+  res.json(marketingFee.status(getProject(p.id)));
+}));
 
 // ---- platform campaigns (admins market FundFast AI to creators and backers)
 
@@ -812,6 +889,7 @@ function launchDueProjects() {
 }
 
 launchDueProjects();
+setInterval(() => { try { marketingFee.tickPackages(); } catch (err) { console.error("[marketing] Package check failed:", err); } }, 60_000);
 setInterval(launchDueProjects, 60_000);
 startMarketing();
 

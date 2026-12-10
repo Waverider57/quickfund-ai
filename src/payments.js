@@ -89,7 +89,9 @@ export async function createIntent({ amountCents, projectId, email }) {
 export async function verifyIntent({ intentId, amountCents, projectId }) {
   const pi = await stripe("GET", `payment_intents/${encodeURIComponent(intentId)}?expand[]=latest_charge.balance_transaction`);
   if (pi.status !== "succeeded") throw new PaymentError("Payment has not completed.");
-  if (pi.amount !== amountCents || pi.currency !== CURRENCY || pi.metadata?.project_id !== String(projectId)) {
+  // kind is only set on non-pledge payments (e.g. the marketing fee), which must
+  // never be recorded as a pledge.
+  if (pi.amount !== amountCents || pi.currency !== CURRENCY || pi.metadata?.project_id !== String(projectId) || pi.metadata?.kind) {
     throw new PaymentError("Payment does not match this pledge.");
   }
   const charge = pi.latest_charge || {};
@@ -101,6 +103,32 @@ export async function verifyIntent({ intentId, amountCents, projectId }) {
     // Stripe's processing fee, when the balance is in the same currency.
     feeCents: bt && typeof bt === "object" && bt.currency === CURRENCY ? bt.fee : null,
   };
+}
+
+// ---------- Stripe: creator fees (paid to FundFast AI, never transferred) ----------
+
+export async function createFeeIntent({ amountCents, projectId, userId, email, kind, description }) {
+  const pi = await stripe("POST", "payment_intents", {
+    amount: String(amountCents),
+    currency: CURRENCY,
+    receipt_email: email,
+    description,
+    "metadata[kind]": kind,
+    "metadata[project_id]": String(projectId),
+    "metadata[user_id]": String(userId),
+  });
+  return { intentId: pi.id, clientSecret: pi.client_secret };
+}
+
+export async function verifyFeeIntent({ intentId, amountCents, projectId, userId, kind }) {
+  const pi = await stripe("GET", `payment_intents/${encodeURIComponent(intentId)}?expand[]=latest_charge`);
+  if (pi.status !== "succeeded") throw new PaymentError("Payment has not completed.");
+  const m = pi.metadata || {};
+  if (pi.amount !== amountCents || pi.currency !== CURRENCY || m.kind !== kind || m.project_id !== String(projectId) || m.user_id !== String(userId)) {
+    throw new PaymentError("Payment does not match this purchase.");
+  }
+  const card = pi.latest_charge?.payment_method_details?.card || {};
+  return { ref: pi.id, brand: card.brand || "card", last4: card.last4 || "" };
 }
 
 // Stripe's fee for a charge, for pledges where it wasn't known at payment time.

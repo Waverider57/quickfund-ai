@@ -26,6 +26,33 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 -- Only a SHA-256 of each reset token is stored, so a leaked database can't be
 -- used to reset passwords.
+-- AI marketing packages a creator buys for a project (see marketingFee.js). Each
+-- one runs the project's campaign for a set number of days.
+CREATE TABLE IF NOT EXISTS marketing_purchases (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  amount_cents INTEGER NOT NULL,
+  days INTEGER NOT NULL,                       -- package length
+  ad_budget_cents INTEGER NOT NULL,            -- most this package may spend on ads (never more than amount_cents)
+  spent_cents INTEGER NOT NULL DEFAULT 0,      -- ad spend so far
+  starts_at TEXT,                              -- set when the package starts running
+  ends_at TEXT,
+  reminder_sent INTEGER NOT NULL DEFAULT 0,    -- "ends in 3 days" email sent
+  ended_notice_sent INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL,
+  provider TEXT NOT NULL,                      -- stripe | demo
+  provider_ref TEXT NOT NULL UNIQUE,           -- PaymentIntent id (or demo charge id)
+  card_brand TEXT,
+  card_last4 TEXT,
+  status TEXT NOT NULL DEFAULT 'paid',         -- paid | refunded | refund_elsewhere
+  stripe_platform TEXT,
+  refund_ref TEXT,
+  refund_reason TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  refunded_at TEXT
+);
+
 -- Passkeys (fingerprint / face / device PIN sign-in). id is the WebAuthn
 -- credential id (base64url); public_key is the COSE public key.
 CREATE TABLE IF NOT EXISTS passkeys (

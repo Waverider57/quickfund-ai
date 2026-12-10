@@ -648,6 +648,7 @@ async function pageEdit(id) {
     await save();
     const r = await api(`/api/projects/${p.id}/submit`, { method: "POST" });
     toast(r.status === "scheduled" ? "Approved! Your project is scheduled to launch." : "Review complete: a few changes are needed.");
+    if (r.marketingRefundedCents) toast(`Your marketing package (${money(r.marketingRefundedCents, 2)}) has been refunded to your card.`, 8000);
     await pageEdit(id);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }));
@@ -793,7 +794,8 @@ function manageOverview(el, p) {
     busy(e.currentTarget, async () => {
       const r = await api(`/api/projects/${p.id}`, { method: "DELETE" });
       const elsewhere = r.elsewhereCount ? ` ${r.elsewhereCount} pledge(s) were paid through a previous Stripe account or a test sandbox and weren't refunded here. Test pledges need no refund; refund any real ones from that account's Stripe dashboard.` : "";
-      toast(`Project deleted. ${r.refundCount} pledge(s) refunded (${money(r.refundedCents)}).${elsewhere}`, elsewhere ? 12000 : 6000);
+      const mkt = r.marketingRefundedCents ? ` Your marketing package (${money(r.marketingRefundedCents, 2)}) was refunded.` : "";
+      toast(`Project deleted. ${r.refundCount} pledge(s) refunded (${money(r.refundedCents)}).${mkt}${elsewhere}`, elsewhere || mkt ? 12000 : 6000);
       location.hash = "#/dashboard";
     });
   });
@@ -1023,19 +1025,29 @@ async function backerMap(el, markers) {
 }
 
 async function manageMarketing(el, p) {
-  const c = await api(`/api/projects/${p.id}/campaign`);
-  const chNames = config.channels;
+  const paid = config.marketingPackages?.enabled;
+  const [c, pkg] = await Promise.all([api(`/api/projects/${p.id}/campaign`), paid ? api(`/api/projects/${p.id}/marketing-package`) : null]);
+  const reload = () => manageMarketing(el, p);
+  const allPlatforms = Object.values(config.channels).join(", ");
+  el.innerHTML = `${pkg ? `<div id="pkg"></div>` : ""}<div id="camp"></div>`;
+  if (pkg) renderPackage($("#pkg"), p, pkg, reload);
+  const campEl = $("#camp");
+
   if (!c) {
-    if (!["live", "scheduled"].includes(p.status)) { el.innerHTML = `<div class="card"><p style="margin:0">AI marketing becomes available once your project passes review.</p></div>`; return; }
-    el.innerHTML = `
+    if (!["live", "scheduled"].includes(p.status)) {
+      campEl.innerHTML = `<div class="card"><p style="margin:0">Your marketing campaign can start once your project passes review.</p></div>`;
+      return;
+    }
+    if (pkg && !pkg.unlocked) return; // the package panel above explains what to do
+    campEl.innerHTML = `
       <form class="card stack" id="camp-form" style="max-width:640px">
         <h2>Launch AI marketing agents</h2>
-        <p class="muted">Agents research high-intent keywords, write hundreds of ad and post variations, run them on every channel you choose, optimize bids automatically, and shift budget toward the channels that bring in the most backers.</p>
-        <p class="notice warn small">Ad channels run in <strong>simulation mode</strong> until ad accounts are connected: no ad money is spent and simulated results don't create pledges.</p>
-        <fieldset class="field" style="border:0;padding:0"><legend style="font-weight:600;margin-bottom:.4rem">Channels</legend>
-          <div class="inline-options">${Object.entries(chNames).map(([k, n]) => `<label><input type="checkbox" name="ch" value="${k}" checked> ${esc(n)}</label>`).join("")}</div></fieldset>
+        <p class="muted">Agents research high-intent keywords, write hundreds of ad and post variations for every platform, optimize bids, and shift budget toward the platforms that bring in the most backers.</p>
+        <p class="small" style="margin:0"><strong>Platforms:</strong> all available (${esc(allPlatforms)}).</p>
+        <p class="notice warn small">Ad platforms run in <strong>simulation mode</strong> until ad accounts are connected: no ad money is spent and simulated results don't create pledges.</p>
         <div class="row" style="align-items:flex-start">
-          <div class="field" style="flex:1"><label for="daily">Daily ad budget (${cur()})</label><input id="daily" type="number" min="5" value="100"></div>
+          ${pkg ? `<div class="field" style="flex:1"><label>Ad budget</label><p style="margin:.3rem 0 0">Set by your package: up to ${money(pkg.current.adBudgetCents)} over ${pkg.current.days} days.</p></div>`
+            : `<div class="field" style="flex:1"><label for="daily">Daily ad budget (${cur()})</label><input id="daily" type="number" min="5" value="100"></div>`}
           <div class="field" style="flex:1"><label for="cpa">Target cost per backer (${cur()})</label><input id="cpa" type="number" min="1" value="15"></div>
         </div>
         <button class="btn primary">Start marketing agents</button>
@@ -1043,15 +1055,118 @@ async function manageMarketing(el, p) {
     $("#camp-form").addEventListener("submit", (e) => {
       e.preventDefault();
       busy(e.submitter, async () => {
-        await api(`/api/projects/${p.id}/campaign`, { method: "POST", body: { dailyBudget: $("#daily").value, targetCpa: $("#cpa").value, channels: [...el.querySelectorAll("[name=ch]:checked")].map((i) => i.value) } });
+        await api(`/api/projects/${p.id}/campaign`, { method: "POST", body: { dailyBudget: $("#daily")?.value, targetCpa: $("#cpa").value } });
         toast("Marketing agents started.");
-        manageMarketing(el, p);
+        reload();
       });
     });
     return;
   }
 
-  renderCampaign(el, c, { base: `/api/projects/${p.id}/campaign`, unit: "backer", units: "Backers", valueLabel: "pledged", reload: () => manageMarketing(el, p) });
+  renderCampaign(campEl, c, { base: `/api/projects/${p.id}/campaign`, unit: "backer", units: "Backers", valueLabel: "pledged", reload });
+}
+
+// Paid AI marketing packages: what's running, when it ends, and buying the next one.
+function renderPackage(el, p, pkg, reload) {
+  const cur0 = pkg.current;
+  const daysLeft = (iso) => Math.max(0, Math.ceil((toDate(iso) - Date.now()) / 864e5));
+  const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
+  let status = "";
+  if (cur0?.startsAt) {
+    status = `<div class="card stack">
+      <div class="row"><h2 style="margin:0">AI marketing package</h2><span class="pill live">running</span></div>
+      <p style="margin:0">Ends <strong>${fmtDate(cur0.endsAt)}</strong> (${daysLeft(cur0.endsAt)} day${daysLeft(cur0.endsAt) === 1 ? "" : "s"} left), or sooner if the ad budget is used up.</p>
+      <p style="margin:0">Ad budget used: <strong>${money(cur0.spentCents, 2)}</strong> of ${money(cur0.adBudgetCents, 2)} (${pct(cur0.spentCents, cur0.adBudgetCents)}%). It never spends more than this.</p>
+      <div class="progress" aria-label="Ad budget used"><div style="width:${pct(cur0.spentCents, cur0.adBudgetCents)}%"></div></div>
+      <p class="small muted" style="margin:0">We'll email you 3 days before it ends and when it ends.</p></div>`;
+  } else if (cur0) {
+    status = `<div class="card stack">
+      <div class="row"><h2 style="margin:0">AI marketing package</h2><span class="pill scheduled">paid</span></div>
+      <p style="margin:0">You paid ${money(cur0.amountCents, 2)}${cur0.card ? ` with ${esc(cur0.card)}` : ""}. Your ${cur0.days}-day package, with up to ${money(cur0.adBudgetCents, 2)} for ads, starts when your project is live and your campaign below is running.</p>
+      ${["draft", "needs_changes"].includes(p.status) ? `<p class="small muted" style="margin:0">If the AI review rejects your project, or you delete it before launch, you get the full amount back.</p>` : ""}</div>`;
+  } else if (pkg.lastEnded) {
+    const e = pkg.lastEnded;
+    status = `<div class="notice warn">Your last marketing package ended on <strong>${fmtDate(e.endsAt)}</strong>${e.budgetUsedUp ? " after spending its full ad budget" : ""} (${money(e.spentCents, 2)} of ${money(e.adBudgetCents, 2)} spent). Your campaign is stopped. Buy another package to pick up where it left off.</div>`;
+  }
+
+  const buy = pkg.canBuy ? `
+    <form class="card stack" id="pkg-form" style="max-width:640px">
+      <h2 style="margin:0">${pkg.packagesBought ? "Buy another marketing package" : "Get AI marketing for your project"}</h2>
+      <p class="muted" style="margin:0">AI agents market your project on all available platforms (${esc(Object.values(config.channels).join(", "))}) for ${pkg.packageDays} days.</p>
+      <div class="field"><label for="pkg-amt">How much do you want to spend? (${cur()})</label>
+        <input id="pkg-amt" type="number" min="${pkg.feeCents / 100}" max="${pkg.maxCents / 100}" step="1" value="${pkg.feeCents / 100}" style="max-width:200px">
+        <p class="small muted" style="margin:.3rem 0 0" id="pkg-split"></p></div>
+      <p class="small muted" style="margin:0">You pay now. Your campaign never spends more than the ad budget. Full refund if the AI review rejects your project or you delete it before launch; no refunds once your project is live. See the <a href="#/refunds" target="_blank">Refund Policy</a>.</p>
+      <div><button class="btn primary" id="pkg-buy">Buy package</button></div>
+    </form>` : "";
+
+  el.innerHTML = `<div class="stack" style="margin-bottom:1rem">${status}${buy}</div>`;
+  const amt = $("#pkg-amt");
+  if (!amt) return;
+  const showSplit = () => {
+    const cents = Math.round(Number(amt.value) * 100) || 0;
+    $("#pkg-split").textContent = `Up to ${money(Math.floor(cents * pkg.adSpendPercent / 100), 2)} (${pkg.adSpendPercent}%) goes to ads. The rest covers card processing, AI and platform costs. Minimum ${money(pkg.feeCents)}.`;
+  };
+  amt.addEventListener("input", showSplit);
+  amt.addEventListener("change", () => { amt.value = Math.min(pkg.maxCents / 100, Math.max(pkg.feeCents / 100, Math.round(Number(amt.value) || pkg.feeCents / 100))); showSplit(); });
+  showSplit();
+  $("#pkg-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    openPackagePayment(p, Number(amt.value), reload);
+  });
+}
+
+async function openPackagePayment(p, amount, onPaid) {
+  const isStripe = config.paymentProvider === "stripe";
+  const dlg = document.createElement("dialog");
+  dlg.innerHTML = `
+    <form method="dialog" id="pkgpay-form">
+      <h2>Pay for AI marketing</h2>
+      <p>${money(amount * 100, 2)} ${cur()} for a ${config.marketingPackages.days}-day package on “${esc(p.title || "your project")}”.</p>
+      <fieldset class="field" style="border:1px solid var(--line);border-radius:10px;padding:.8rem">
+        <legend class="small" style="font-weight:700">Credit or debit card</legend>
+        ${isStripe ? `<div id="pkg-card" style="padding:.6rem;border:1px solid #cfd6cf;border-radius:9px"></div>` : `
+          <div class="inline-options" style="margin-bottom:.6rem"><label><input type="radio" name="funding" value="credit" checked> Credit</label><label><input type="radio" name="funding" value="debit"> Debit</label></div>
+          <input id="cnum" inputmode="numeric" autocomplete="cc-number" placeholder="Card number" required style="margin-bottom:.5rem">
+          <div class="row" style="gap:.5rem;flex-wrap:nowrap"><input id="cexp" placeholder="MM/YY" autocomplete="cc-exp" required><input id="ccvc" inputmode="numeric" placeholder="CVC" autocomplete="cc-csc" required></div>
+          <p class="small muted" style="margin:.5rem 0 0">Demo mode: no charge is made. Try 4242 4242 4242 4242.</p>`}
+      </fieldset>
+      <div id="pkgpay-error"></div>
+      <p class="small muted" style="margin:0 0 .75rem">Your card is charged now. By paying you agree to the <a href="#/terms" target="_blank">Terms</a> and <a href="#/refunds" target="_blank">Refund Policy</a>.</p>
+      <div class="row"><button class="btn" value="cancel" formnovalidate>Cancel</button><span class="spacer"></span><button class="btn primary" id="pkgpay-btn" value="default">Pay ${money(amount * 100, 2)}</button></div>
+    </form>`;
+  document.body.append(dlg);
+  dlg.showModal();
+  dlg.addEventListener("close", () => dlg.remove());
+  const showErr = (m) => { $("#pkgpay-error", dlg).innerHTML = `<p class="notice error">${esc(m)}</p>`; };
+  let cardEl = null;
+  if (isStripe) {
+    try { cardEl = (await loadStripe()).elements().create("card"); cardEl.mount($("#pkg-card", dlg)); }
+    catch (e) { showErr(e.message); }
+  }
+  $("#pkgpay-form", dlg).addEventListener("submit", async (e) => {
+    if (e.submitter?.value === "cancel") return;
+    e.preventDefault();
+    await busy($("#pkgpay-btn", dlg), async () => {
+      $("#pkgpay-error", dlg).innerHTML = "";
+      try {
+        const body = { amount };
+        if (isStripe) {
+          const { clientSecret, intentId } = await api(`/api/projects/${p.id}/marketing-package/intent`, { method: "POST", body });
+          const result = await stripeLib.confirmCardPayment(clientSecret, { payment_method: { card: cardEl, billing_details: { name: config.user?.name, email: config.user?.email } } });
+          if (result.error) throw new Error(result.error.message);
+          body.intentId = intentId;
+        } else {
+          const [mm, yy] = $("#cexp", dlg).value.split("/").map((s) => s.trim());
+          body.card = { number: $("#cnum", dlg).value, expMonth: mm, expYear: yy, cvc: $("#ccvc", dlg).value, funding: dlg.querySelector("[name=funding]:checked").value };
+        }
+        await api(`/api/projects/${p.id}/marketing-package`, { method: "POST", body });
+        dlg.close();
+        toast("Payment received. Your AI marketing package is ready.");
+        onPaid();
+      } catch (err) { showErr(err.message); }
+    });
+  });
 }
 
 // Campaign dashboard shared by project campaigns and platform campaigns.
@@ -1066,7 +1181,7 @@ function renderCampaign(el, c, { base, unit, units, valueLabel, reload, title = 
     <div class="row">${title}<span class="pill ${c.status}">${c.status}</span><span class="muted small">Phase: ${esc(c.phase)} · ${money(c.dailyBudgetCents)}/day · target ${money(c.targetCpaCents)} per ${unit} · <strong>simulation mode</strong></span><span class="spacer"></span>
       <a class="btn small" href="${base}/export/keywords" download>Export keywords (CSV)</a>
       <a class="btn small" href="${base}/export/creatives" download>Export ad copy (CSV)</a>
-      <button class="btn small" id="toggle-camp">${c.status === "running" ? "Pause" : "Resume"}</button></div>
+      ${c.status === "stopped" ? "" : `<button class="btn small" id="toggle-camp">${c.status === "running" ? "Pause" : "Resume"}</button>`}</div>
     <div class="grid" style="margin-top:1rem">
       <div class="card"><div class="muted small">Ad spend (simulated)</div><div class="stat-big">${money(spend)}</div></div>
       <div class="card"><div class="muted small">${units} acquired (simulated)</div><div class="stat-big">${conv}</div><div class="small muted">${conv ? `${money(spend / conv, 2)} per ${unit}` : "—"} · ${clicks.toLocaleString()} clicks</div></div>
@@ -1094,7 +1209,7 @@ function renderCampaign(el, c, { base, unit, units, valueLabel, reload, title = 
       <div class="table-wrap"><table><thead><tr><th>Channel</th><th>Type</th><th>Content</th><th class="num">CTR</th><th>Status</th></tr></thead>
       <tbody>${c.creatives.slice(0, 80).map((cr) => `<tr><td class="small">${esc(chNames[cr.channel])}</td><td class="small">${cr.kind.replace("_", " ")}</td><td class="small" style="white-space:pre-wrap;max-width:520px">${esc(cr.content)}</td><td class="num">${cr.impressions ? ((cr.clicks / cr.impressions) * 100).toFixed(2) + "%" : "—"}</td><td><span class="pill ${cr.status}">${cr.status}</span></td></tr>`).join("")}</tbody></table></div>
     </section>`;
-  $("#toggle-camp").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+  $("#toggle-camp")?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
     await api(base, { method: "PATCH", body: { status: c.status === "running" ? "paused" : "running" } });
     reload();
   }));

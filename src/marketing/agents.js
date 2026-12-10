@@ -12,6 +12,7 @@ import { CHANNELS, KEYWORD_CHANNELS, deliver } from "./channels.js";
 import { expandKeywords, startingBidCents, CREATOR_MODIFIERS, BACKER_MODIFIERS } from "./keywords.js";
 import { AUDIENCES } from "./platform.js";
 import { optimizeBid, allocateBudget } from "./optimizer.js";
+import * as marketingFee from "../marketingFee.js";
 
 const CAPACITY = Number(process.env.AGENT_CAPACITY || 6);
 const MAX_AGENTS = Number(process.env.MAX_MARKETING_AGENTS || 10);
@@ -280,6 +281,16 @@ function runCycle(campaign) {
   if (!channels.every((c) => allocation[c] != null)) {
     allocation = Object.fromEntries(channels.map((c) => [c, 1 / channels.length]));
   }
+  // Paid packages: never spend more than the package's ad budget. The channel
+  // budgets below add up to at most cycleBudget, and delivery never exceeds its
+  // budget, so total spend stays within what the creator paid for.
+  const limit = campaign.kind === "project" ? marketingFee.cycleLimit(campaign.project_id) : null;
+  if (limit && !limit.purchaseId) return; // no package running
+  if (limit && limit.remainingCents <= 0) { marketingFee.endPackageNow(limit.purchaseId); return; }
+  const cycleBudget = limit ? Math.min(campaign.daily_budget_cents, limit.remainingCents) : campaign.daily_budget_cents;
+  const shareTotal = channels.reduce((s, c) => s + (allocation[c] || 0), 0);
+  if (shareTotal > 1) allocation = Object.fromEntries(channels.map((c) => [c, (allocation[c] || 0) / shareTotal]));
+
   const period = (db.prepare("SELECT MAX(period) AS p FROM channel_stats WHERE campaign_id = ?").get(campaign.id).p || 0) + 1;
   pool.cycleInFlight.set(campaign.id, channels.length);
   const avgPledge = conversionValueCents(campaign);
@@ -300,7 +311,7 @@ function runCycle(campaign) {
   };
 
   for (const ch of channels) {
-    const budget = Math.round(campaign.daily_budget_cents * (allocation[ch] || 0));
+    const budget = Math.floor(cycleBudget * (allocation[ch] || 0));
     pool.enqueue({
       campaignId: campaign.id, weight: 1, label: `Run ${CHANNELS[ch].name} day ${period} · ${name}`,
       onDone: afterDelivery,
@@ -317,6 +328,7 @@ function runCycle(campaign) {
         for (const c of r.creatives) crUpd.run(c.impressions, c.clicks, c.id);
         db.prepare("INSERT INTO channel_stats (campaign_id, channel, period, impressions, clicks, conversions, spend_cents, revenue_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
           .run(campaign.id, ch, period, r.impressions, r.clicks, r.conversions, r.spendCents, r.revenueCents);
+        if (limit) marketingFee.addSpend(limit.purchaseId, r.spendCents);
       },
     });
   }

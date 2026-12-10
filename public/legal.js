@@ -16,6 +16,9 @@ export function legalPage(kind, config) {
   const cur = String(config?.currency || "cad").toUpperCase();
   const mail = `<a href="mailto:${esc(LEGAL.supportEmail)}">${esc(LEGAL.supportEmail)}</a>`;
   const op = esc(LEGAL.operator);
+  // AI marketing packages (only described once they're on sale).
+  const mp = config?.marketingPackages?.enabled ? config.marketingPackages : null;
+  const mpMin = mp ? `$${(mp.minCents / 100).toFixed(2)} ${cur}` : "";
   const pages = {
     terms: {
       title: "Terms of Service",
@@ -56,6 +59,9 @@ export function legalPage(kind, config) {
 
 <h2>6. AI features</h2>
 <p>The site uses AI to review projects, answer help questions and generate marketing content. AI output can be wrong. Check anything it writes before relying on it; you remain responsible for your project page and any marketing run for it.</p>
+${mp ? `
+<h3>AI marketing packages</h3>
+<p>Creators can buy AI marketing packages for a project. You choose the amount (at least ${mpMin}) and pay it up front. Each package markets your project on all available platforms for ${mp.days} days. Up to ${mp.adSpendPercent}% of what you pay is used as the package's ad budget; the rest covers card processing, AI and platform costs. A campaign <strong>never spends more than its package's ad budget</strong>: when the budget is used up, the package ends early. When a package ends, the campaign stops until you buy another. We email you when a package starts, 3 days before it ends, and when it ends. Results such as clicks or pledges aren't guaranteed. Refunds are covered by the <a href="#/refunds">Refund Policy</a>.</p>` : ""}
 
 <h2>7. Your content</h2>
 <p>You keep ownership of what you upload. You give FundFast AI a non-exclusive, royalty-free licence to host, display and promote it (including in marketing for your project or the platform) while your project is on the site.</p>
@@ -88,6 +94,13 @@ export function legalPage(kind, config) {
 
 <h2>Fees</h2>
 <p>When a pledge is refunded before payout, the backer gets the <strong>full amount</strong> back. FundFast AI does not keep a fee on refunded pledges.</p>
+${mp ? `
+<h2>AI marketing packages (for creators)</h2>
+<ul>
+  <li><strong>Automatic full refund</strong> of every marketing package on a project if our AI review rejects the project, or if you delete the project before it launches.</li>
+  <li><strong>Once your project is live</strong>, packages aren't refunded, because the campaign is running or ready to run. This includes a package that ends early because its ad budget was used up.</li>
+  <li>If a payment went through but the package couldn't be added (for example, it was bought twice at once), it's refunded automatically.</li>
+</ul>` : ""}
 
 <h2>Timing</h2>
 <p>Refunds go back to the original card. They usually appear within 5–10 business days, depending on your bank.</p>

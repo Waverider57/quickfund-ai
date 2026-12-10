@@ -19,6 +19,8 @@ You don't need to configure anything for a local demo. Copy `.env.example` to `.
 | `ANTHROPIC_API_KEY` | Claude reviews projects (including photos), answers chat, researches keywords, writes ad copy | Rule-based review, FAQ chatbot, template copy |
 | `STRIPE_SECRET_KEY` + `STRIPE_PUBLISHABLE_KEY` | Real card payments, refunds and creator payouts through Stripe and Stripe Connect (see [Payments and payouts](#payments-and-payouts)) | Demo payments: card format is checked, no money moves |
 | `ADMIN_EMAILS` | The **Platform marketing** page, where admins market FundFast AI itself | No one can run platform campaigns |
+| `RESEND_API_KEY` (+ optional `EMAIL_FROM`) | Emails: password resets, marketing package updates | Emails are written to the server log instead |
+| `MARKETING_FEE_ENABLED=1` | Paid AI marketing packages. **Leave off until real ad platforms are connected**: charging for simulated campaigns would mislead creators. Creators choose the amount (minimum `MARKETING_FEE_CENTS`, default 25000 = $250); `MARKETING_AD_SPEND_PERCENT` (default 80) of it is the package ad budget, which spending can never exceed; each package lasts `MARKETING_PACKAGE_DAYS` (default 30). Refunded automatically if the AI review rejects the project or it is deleted before launch. | Project marketing is free and simulated |
 
 A banner at the top of every page shows which features are running in demo or simulation mode.
 
